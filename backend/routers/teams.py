@@ -133,6 +133,27 @@ async def get_current_jornada():
             {"_id": jornada["_id"]}, {"$set": {"is_active": False, "status": "finished", "superseded": True}}
         )
         jornada = None
+    elif jornada and jornada.get("end_date") and jornada["end_date"] < now and jornada.get("type") == "liguilla":
+        # Las fases de liguilla solo se cierran con _process_liguilla_phase, igual
+        # que en el scheduler: aquí no se procesa como jornada regular ni se avanza.
+        # Sin partidos, con partidos pendientes, o si el cierre no ocurre o falla, la fase sigue
+        # activa y se sigue sirviendo.
+        pending = await db.matches.find_one({"jornada_id": jornada["_id"], "status": {"$ne": "finished"}})
+        has_matches = await db.matches.count_documents({"jornada_id": jornada["_id"]}) > 0
+        if pending is None and has_matches:
+            import scheduler  # import diferido: scheduler no se carga al importar los routers
+
+            start = jornada.get("start_date")
+            if jornada.get("status") == "upcoming" and isinstance(start, datetime) and start <= now:
+                await db.jornadas.update_one({"_id": jornada["_id"]}, {"$set": {"status": "in_progress"}})
+                jornada["status"] = "in_progress"
+            try:
+                await scheduler._process_liguilla_phase(jornada)
+            except Exception as exc:
+                logger.error(f"Cierre de liguilla {jornada['_id']} falló: {exc}")
+            else:
+                fresh = await db.jornadas.find_one({"_id": jornada["_id"]})
+                jornada = fresh if fresh and fresh.get("is_active") else None
     elif jornada and jornada.get("end_date") and jornada["end_date"] < now:
         logger.info(f"Jornada {jornada['week_number']} expirada. Transitando...")
         if not jornada.get("processed", False):
@@ -221,7 +242,8 @@ async def get_current_jornada():
         total_count = len(matches)
         end_date_passed = jornada.get("end_date") and jornada["end_date"] < now
 
-        if total_count > 0 and finished_count == total_count and end_date_passed:
+        is_liguilla = jornada.get("type") == "liguilla"  # se cierra solo con _process_liguilla_phase
+        if total_count > 0 and finished_count == total_count and end_date_passed and not is_liguilla:
             logger.info(
                 f"Jornada {jornada['week_number']}: todos {total_count} partidos finalizados "
                 f"y fecha fin pasada. Avanzando automáticamente..."

@@ -1,5 +1,5 @@
-from datetime import datetime
-from typing import Annotated, List, Optional
+from datetime import date, datetime
+from typing import Annotated, List, Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
 
@@ -127,6 +127,24 @@ class BracketUpdateRequest(BaseModel):
     semis_left_winner: Optional[str] = None
     semis_right_winner: Optional[str] = None
     champion: Optional[str] = None
+
+
+class LiguillaLoadPhaseRequest(BaseModel):
+    season: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    stage_num: int = Field(ge=1, le=10)
+    phase: Literal["cuartos", "semis", "final"]
+    desde: date
+    hasta: date
+    dry_run: bool = False
+    force_deactivate: bool = False
+
+    @model_validator(mode="after")
+    def _rango_valido(self):
+        if self.hasta < self.desde:
+            raise ValueError("hasta debe ser igual o posterior a desde")
+        if (self.hasta - self.desde).days > 31:
+            raise ValueError("el rango no puede exceder 31 días")
+        return self
 
 
 # ── Push Notifications ────────────────────────────────────────────────────────

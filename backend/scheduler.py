@@ -2,6 +2,8 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
+from pymongo import ReturnDocument
+
 import config
 from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
@@ -24,10 +26,35 @@ _scheduler_task: asyncio.Task | None = None
 # ── Liguilla phase processor ───────────────────────────────────────────────────
 
 async def _process_liguilla_phase(jornada: dict):
-    """Procesa automáticamente una fase de liguilla cuando terminan todos sus partidos."""
-    jornada = await db.jornadas.find_one({"_id": jornada["_id"], "is_active": True})
-    if not jornada or jornada.get("processed") or jornada.get("status") == "upcoming":
+    """Procesa automáticamente una fase de liguilla cuando terminan todos sus partidos.
+
+    Reclama la fase de forma atómica (campo `closing_at`) para que dos llamadas
+    concurrentes no la procesen dos veces. Si termina sin marcarla como procesada,
+    libera el reclamo; un reclamo de más de 10 minutos (p. ej. tras una caída) se
+    considera abandonado y puede volver a reclamarse.
+    """
+    now = datetime.utcnow()
+    claimed = await db.jornadas.find_one_and_update(
+        {"$and": [
+            {"_id": jornada["_id"], "is_active": True, "processed": {"$ne": True},
+             "status": {"$ne": "upcoming"}},
+            {"$or": [{"closing_at": {"$exists": False}}, {"closing_at": None},
+                     {"closing_at": {"$lt": now - timedelta(minutes=10)}}]},
+        ]},
+        {"$set": {"closing_at": now}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if claimed is None:
         return
+    try:
+        await _process_claimed_liguilla_phase(claimed)
+    finally:
+        await db.jornadas.update_one(
+            {"_id": claimed["_id"], "processed": {"$ne": True}}, {"$unset": {"closing_at": ""}}
+        )
+
+
+async def _process_claimed_liguilla_phase(jornada: dict):
     phase = jornada.get("phase", "")
     season = jornada_season(jornada)
 
@@ -48,7 +75,7 @@ async def _process_liguilla_phase(jornada: dict):
 
     await db.jornadas.update_one(
         {"_id": jornada_id},
-        {"$set": {"processed": True, "is_active": False, "status": "finished"}}
+        {"$set": {"processed": True, "is_active": False, "status": "finished"}, "$unset": {"closing_at": ""}}
     )
     logger.info(f"✅ Liguilla {phase} cerrada automáticamente")
 
