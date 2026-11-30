@@ -2,11 +2,10 @@ import logging
 from datetime import datetime, timedelta
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
-from config import ADMIN_EMAIL
 from database import db, get_active_competition
-from dependencies import get_current_user
+from dependencies import get_admin_user, get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -72,10 +71,7 @@ async def get_my_stats(current_user: dict = Depends(get_current_user)):
 
 
 @router.get("/admin/stats")
-async def get_admin_stats(current_user: dict = Depends(get_current_user)):
-    if current_user.get("email") != ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Acceso restringido")
-
+async def get_admin_stats(current_user: dict = Depends(get_admin_user)):
     now = datetime.utcnow()
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     week_start = today_start - timedelta(days=7)

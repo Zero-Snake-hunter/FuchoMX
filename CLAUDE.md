@@ -41,9 +41,10 @@ backend/
 │
 ├── # ── Módulos base ──────────────────────────────────────────────────────────
 ├── database.py            # MongoDB client + db + get_active_competition()
-├── config.py              # Env vars: API_FOOTBALL_KEY, JWT, ADMIN_EMAIL, etc.
+├── config.py              # Env vars: API_FOOTBALL_KEY, JWT_SECRET (obligatorio), ADMIN_EMAIL, etc.
 ├── auth_utils.py          # hash_password, verify_password, create/decode JWT
-├── dependencies.py        # FastAPI deps: get_current_user, get_admin_user, security
+├── dependencies.py        # FastAPI deps: get_current_user, get_admin_user (users.role == "admin"), security
+├── validation_errors.py   # Handler de 422: solo devuelve type/loc/msg, nunca los datos enviados
 ├── models.py              # Todos los Pydantic models + serialize_user + MAX_MEMBERS_FREE
 │
 ├── # ── Lógica de negocio ─────────────────────────────────────────────────────
@@ -83,7 +84,12 @@ server.py → routers/* + scheduler (solo bootstrap)
 1. Identificar el router correcto en `routers/`
 2. Agregar la función con `@router.get/post(...)` — el prefijo ya está en `api_router.include_router`
 3. Si necesita una dependencia nueva, agregarla a `dependencies.py`
-4. Si el endpoint es admin, usar `Depends(get_admin_user)` — no verificar ADMIN_EMAIL manualmente
+4. Si el endpoint es admin, usar `Depends(get_admin_user)`; nunca verificar el admin a mano dentro del endpoint
+
+**Admin y secretos:**
+- El permiso de admin se guarda en la base: campo `role: "admin"` (texto, minúsculas) en el documento del usuario en la colección `users`. Se asigna a mano en Atlas; el registro nunca lo crea y rechaza los campos `role` e `is_admin`. El backend lo lee en cada petición: asignarlo o quitarlo surte efecto sin redeploy ni volver a iniciar sesión. Sin el rol, las rutas admin responden 403.
+- `ADMIN_EMAIL` solo se usa para mostrar "Staff FuchoMX" en rankings; no da permisos.
+- `JWT_SECRET` es obligatorio: sin él (o con el valor de ejemplo) el backend no arranca.
 
 ### Árbol de Sefirot
 Bot de acompañamiento espiritual cristiano interdenominacional vía WhatsApp.
@@ -96,15 +102,14 @@ Bot de acompañamiento espiritual cristiano interdenominacional vía WhatsApp.
 Agencia de marketing digital para PyMEs en Aguascalientes.
 - **Servicios:** Presencia Activa ($6k) | Atracción ($9k) | Conversión Total ($14k)
 - **Add-ons:** Meta Ads, Google Ads, TikTok, YouTube, WhatsApp Bot
-- **Correo:** contacto@distrito.digital (Hostinger SMTP)
+- **Correo:** Hostinger SMTP (dirección en `CLAUDE.local.md`)
 
 ---
 
 ## 🖥️ Infraestructura
 
 ### Cortana (servidor local)
-- **IP Tailscale:** `100.82.165.47`
-- **SSH:** `ssh jorge@100.82.165.47` (sin contraseña)
+- **Acceso (IP de Tailscale y SSH):** en `CLAUDE.local.md`, que no se versiona
 - **WSL:** Ubuntu 24.04 en Windows 10
 - **OpenClaw:** puerto 18789 (bot de Telegram + WhatsApp)
 - **Drive montado:** `/mnt/g/Mi unidad/`
@@ -131,19 +136,7 @@ Agencia de marketing digital para PyMEs en Aguascalientes.
 ## 🔧 Comandos frecuentes
 
 ### Cortana via SSH
-```bash
-# Conectar
-ssh jorge@100.82.165.47
-
-# Recargar OpenClaw
-ssh jorge@100.82.165.47 "systemctl --user restart openclaw-gateway"
-
-# Copiar skill a Cortana
-scp SKILL.md jorge@100.82.165.47:/home/jorge/.openclaw/skills/[nombre]/SKILL.md
-
-# Ver logs de Cortana
-ssh jorge@100.82.165.47 "systemctl --user status openclaw-gateway"
-```
+Los comandos (conectar, recargar OpenClaw, copiar skills, ver logs) están en `CLAUDE.local.md`.
 
 ### FuchoMX
 ```bash

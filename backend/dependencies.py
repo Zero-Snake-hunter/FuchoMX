@@ -5,7 +5,6 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from auth_utils import decode_token
-from config import ADMIN_EMAIL
 from database import db
 
 security = HTTPBearer()
@@ -47,6 +46,7 @@ async def get_optional_user(
 
 
 async def get_admin_user(current_user: dict = Depends(get_current_user)):
-    if current_user.get("email") != ADMIN_EMAIL:
+    # El permiso de admin vive en la DB (users.role == "admin").
+    if current_user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Acceso restringido")
     return current_user

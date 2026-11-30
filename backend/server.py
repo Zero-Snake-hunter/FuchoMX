@@ -8,6 +8,7 @@ from config import ENABLE_MIGRATIONS
 from database import db
 from scheduler import shutdown_app, start_scheduler
 from rate_limit import ensure_indexes as ensure_rate_limit_indexes
+import validation_errors
 
 from routers import achievements as achievements_router
 from routers import admin as admin_router
@@ -26,6 +27,7 @@ logging.basicConfig(
 )
 
 app = FastAPI(title="Quiniela Liga MX API")
+validation_errors.install(app)
 
 api_router = APIRouter(prefix="/api")
 api_router.include_router(auth_router.router)

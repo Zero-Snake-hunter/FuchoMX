@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
@@ -10,6 +10,14 @@ class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(min_length=6)
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20)]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sin_campos_de_rol(cls, data):
+        # El rol solo se asigna directamente en la base, nunca desde el registro.
+        if isinstance(data, dict) and ({"role", "is_admin"} & data.keys()):
+            raise ValueError("Campo no permitido")
+        return data
 
 
 class UserLogin(BaseModel):

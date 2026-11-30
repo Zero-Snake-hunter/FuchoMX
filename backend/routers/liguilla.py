@@ -4,7 +4,6 @@ from datetime import datetime
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 
-from config import ADMIN_EMAIL
 from database import db, get_active_competition
 from dependencies import get_admin_user, get_current_user, get_optional_user
 from models import BracketUpdateRequest
@@ -174,11 +173,8 @@ async def get_liguilla_results():
 @router.post("/admin/bracket/update")
 async def update_bracket_results(
     data: BracketUpdateRequest,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_admin_user)
 ):
-    if current_user.get("email") != ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Acceso restringido")
-
     update_doc: dict = {"updated_at": datetime.utcnow()}
     if data.cuartos_winners:
         update_doc["cuartos_winners"] = data.cuartos_winners
@@ -200,10 +196,7 @@ async def update_bracket_results(
 # ── Admin liguilla jornadas ───────────────────────────────────────────────────
 
 @router.post("/admin/create-liguilla-jornadas")
-async def create_liguilla_jornadas(current_user: dict = Depends(get_current_user)):
-    if current_user.get("email") != ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Acceso restringido")
-
+async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user)):
     created = []
     teams = await db.teams.find().to_list(100)
     team_map = {t["name"]: t["_id"] for t in teams}
@@ -273,11 +266,8 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_current_user
 @router.post("/admin/activate-liguilla-final")
 async def activate_liguilla_final(
     finalist: str,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_admin_user)
 ):
-    if current_user.get("email") != ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Acceso restringido")
-
     await db.jornadas.update_one(
         {"type": "liguilla", "phase": "semis"},
         {"$set": {"is_active": False, "status": "finished", "processed": True}}
@@ -321,10 +311,7 @@ async def activate_liguilla_final(
 
 
 @router.post("/admin/seed-final-players")
-async def seed_final_players(current_user: dict = Depends(get_current_user)):
-    if current_user.get("email") != ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Acceso restringido")
-
+async def seed_final_players(current_user: dict = Depends(get_admin_user)):
     CRUZ_AZUL = [
         {"name": "Andrés Gudiño", "number": 1, "position": "POR", "nationality": "México", "age": 29, "appearances": 13, "goals": 0, "assists": 0, "yellow_cards": 3, "red_cards": 0},
         {"name": "Kevin Mier", "number": 23, "position": "POR", "nationality": "Colombia", "age": 26, "appearances": 8, "goals": 0, "assists": 0, "yellow_cards": 0, "red_cards": 0},
@@ -391,9 +378,7 @@ async def seed_final_players(current_user: dict = Depends(get_current_user)):
 # historial de cuándo se usaron por última vez).
 
 @router.post("/admin/activate-competition")
-async def activate_competition(body: dict, current_user: dict = Depends(get_current_user)):
-    if current_user.get("email") != ADMIN_EMAIL:
-        raise HTTPException(status_code=403, detail="Acceso restringido")
+async def activate_competition(body: dict, current_user: dict = Depends(get_admin_user)):
     competition = body.get("competition")
     if competition not in ["liga_mx", "world_cup_2026"]:
         raise HTTPException(status_code=400, detail="Competición inválida")

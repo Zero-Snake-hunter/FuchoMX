@@ -1,12 +1,24 @@
 #!/bin/bash
 # Seed inicial de producción — FuchoMX
-# Uso: ADMIN_PASSWORD=tu-password bash seed_production.sh
+# Uso:
+#   BASE_URL=https://<backend>/api ADMIN_EMAIL=<correo-admin> ADMIN_PASSWORD=<password> \n#     bash seed_production.sh
+#
+# Requisito: los pasos 3-5 necesitan que el usuario admin tenga role="admin"
+# en la base. El registro (paso 1) NO asigna ese rol: se escribe a mano en
+# Atlas (users.role = "admin"). Si el usuario es nuevo, deja que el script
+# lo registre, asigna el rol en Atlas y vuelve a correr el script.
 
 set -e
 
-BASE_URL="https://fuchomx-production.up.railway.app/api"
-ADMIN_EMAIL="contacto@distrito.digital"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:?Falta ADMIN_PASSWORD. Usa: ADMIN_PASSWORD=tu-pass bash seed_production.sh}"
+USO="Uso: BASE_URL=https://<backend>/api ADMIN_EMAIL=<correo-admin> ADMIN_PASSWORD=<password> bash seed_production.sh"
+for VAR in BASE_URL ADMIN_EMAIL ADMIN_PASSWORD; do
+  if [ -z "${!VAR:-}" ]; then
+    echo "ERROR: falta la variable de entorno $VAR." >&2
+    echo "$USO" >&2
+    exit 1
+  fi
+done
+BASE_URL="${BASE_URL%/}"
 
 echo "==> [1/5] Registrando usuario admin..."
 REGISTER_RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$BASE_URL/auth/register" \
@@ -22,6 +34,7 @@ elif [ "$REGISTER_STATUS" != "200" ]; then
   exit 1
 else
   echo "     Admin registrado OK"
+  echo "     AVISO: asigna role=\"admin\" a este usuario en Atlas y vuelve a correr el script; si no, el paso 3 fallará con HTTP 403."
 fi
 
 echo "==> [2/5] Login..."
@@ -54,4 +67,4 @@ RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE_URL/admin/seed-
 
 echo ""
 echo "Seed completado. Verifica en:"
-echo "  https://fuchomx-production.up.railway.app/api/jornadas/current"
+echo "  $BASE_URL/jornadas/current"

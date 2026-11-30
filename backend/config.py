@@ -11,8 +11,11 @@ API_FOOTBALL_BASE = 'https://v3.football.api-sports.io'
 API_FOOTBALL_LIGA_MX_ID = 262
 API_FOOTBALL_SEASON = 2025  # Temporada Clausura 2026 = season 2025
 
-# JWT
-SECRET_KEY = os.environ.get('JWT_SECRET', 'your-secret-key-change-in-production')
+# JWT: el secreto es obligatorio; sin él la app no arranca.
+_JWT_SECRET_PLACEHOLDER = "your-secret-key-change-in-production"
+SECRET_KEY = os.environ.get('JWT_SECRET', '')
+if not SECRET_KEY.strip() or SECRET_KEY == _JWT_SECRET_PLACEHOLDER:
+    raise RuntimeError("JWT_SECRET no está configurado: define la variable de entorno antes de arrancar.")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 días
 
