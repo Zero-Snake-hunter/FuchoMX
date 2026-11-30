@@ -1,6 +1,11 @@
 #!/bin/bash
 # Seed inicial de producción — FuchoMX
 # Uso: ADMIN_PASSWORD=tu-password bash seed_production.sh
+#
+# Requisito: los pasos 3-5 necesitan que el usuario admin tenga role="admin"
+# en la base. El registro (paso 1) NO asigna ese rol: se escribe a mano en
+# Atlas (users.role = "admin"). Si el usuario es nuevo, deja que el script
+# lo registre, asigna el rol en Atlas y vuelve a correr el script.
 
 set -e
 
@@ -22,6 +27,7 @@ elif [ "$REGISTER_STATUS" != "200" ]; then
   exit 1
 else
   echo "     Admin registrado OK"
+  echo "     AVISO: asigna role=\"admin\" a este usuario en Atlas y vuelve a correr el script; si no, el paso 3 fallará con HTTP 403."
 fi
 
 echo "==> [2/5] Login..."
