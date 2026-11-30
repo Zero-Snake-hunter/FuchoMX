@@ -165,6 +165,8 @@ async def reset_password(request: ResetPasswordRequest):
             "$unset": {"password_reset_token": "", "password_reset_expires": ""},
         },
     )
+    # Quien recupera su cuenta no debe seguir bloqueado por fallos anteriores.
+    await rate_limit.clear(f"login:{user['email'].lower()}")
     logger.info(f"Password reset successful for: {user['email']}")
     return {"message": "Contraseña actualizada correctamente"}
 

@@ -116,3 +116,22 @@ async def test_ensure_indexes_no_tumba_el_arranque(monkeypatch):
     fake.__getitem__.return_value.create_index = AsyncMock(side_effect=Exception("mongo caído"))
     monkeypatch.setattr(rate_limit, "db", fake)
     await rate_limit.ensure_indexes()  # no debe lanzar
+
+
+@pytest.mark.asyncio
+async def test_reset_de_password_quita_el_bloqueo_de_login(auth_client, mock_db, sent_emails):
+    await _register(auth_client)
+    for _ in range(10):
+        await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "mala"})
+    r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert r.status_code == 429
+
+    await auth_client.post("/api/auth/recover-password", json={"email": EMAIL})
+    reset_token = (await mock_db.users.find_one({"email": EMAIL}))["password_reset_token"]
+    r = await auth_client.post("/api/auth/reset-password", json={
+        "token": reset_token, "new_password": "nueva123",
+    })
+    assert r.status_code == 200
+
+    r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "nueva123"})
+    assert r.status_code == 200
