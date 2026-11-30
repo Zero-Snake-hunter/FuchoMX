@@ -1,3 +1,4 @@
+import html
 import logging
 import secrets
 from datetime import datetime, timedelta
@@ -10,6 +11,7 @@ from auth_utils import create_access_token, hash_password, verify_password
 from config import RESEND_API_KEY, FRONTEND_URL
 from database import db
 from dependencies import get_current_user
+import rate_limit
 from models import (
     RecoverPasswordRequest,
     RegisterPushTokenRequest,
@@ -59,18 +61,17 @@ async def register(user_data: UserRegister):
 
 @router.post("/login", response_model=TokenResponse)
 async def login(credentials: UserLogin):
+    rl_key = f"login:{credentials.email.lower()}"
+    await rate_limit.hit_and_check(rl_key, rate_limit.LOGIN_MAX_FAILURES, rate_limit.LOGIN_WINDOW_MINUTES)
+
     user = await db.users.find_one({"email": credentials.email})
-    if not user:
+    if not user or not verify_password(credentials.password, user["password_hash"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenciales inválidas"
         )
 
-    if not verify_password(credentials.password, user["password_hash"]):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Credenciales inválidas"
-        )
+    await rate_limit.clear(rl_key)
 
     access_token = create_access_token({"sub": str(user["_id"])})
 
@@ -94,12 +95,13 @@ async def get_me(current_user: dict = Depends(get_current_user)):
 
 
 def _recovery_email_html(display_name: str, reset_link: str) -> str:
+    safe_name = html.escape(display_name)
     return f"""
     <div style="background:#0a0a0a;padding:40px;font-family:sans-serif;max-width:480px;margin:0 auto;border-radius:8px">
       <h2 style="color:#E63946;margin:0 0 4px;font-size:20px;letter-spacing:1px">FUCHO MX</h2>
       <p style="color:#ffffff;font-size:18px;font-weight:bold;margin:0 0 16px">Recupera tu contraseña</p>
       <p style="color:#aaaaaa;font-size:14px;line-height:1.6;margin:0 0 24px">
-        Hola {display_name}, recibimos una solicitud para restablecer la contraseña de tu cuenta.
+        Hola {safe_name}, recibimos una solicitud para restablecer la contraseña de tu cuenta.
         Si no fuiste tú, ignora este correo.
       </p>
       <a href="{reset_link}"
@@ -118,6 +120,9 @@ def _recovery_email_html(display_name: str, reset_link: str) -> str:
 @router.post("/recover-password")
 async def recover_password(request: RecoverPasswordRequest):
     _response = {"message": "Si el correo existe, recibirás instrucciones para recuperar tu contraseña"}
+    rl_key = f"recover:{request.email.lower()}"
+    await rate_limit.hit_and_check(rl_key, rate_limit.RECOVER_MAX_REQUESTS, rate_limit.RECOVER_WINDOW_MINUTES)
+
     user = await db.users.find_one({"email": request.email})
     if not user:
         return _response
@@ -160,6 +165,8 @@ async def reset_password(request: ResetPasswordRequest):
             "$unset": {"password_reset_token": "", "password_reset_expires": ""},
         },
     )
+    # Quien recupera su cuenta no debe seguir bloqueado por fallos anteriores.
+    await rate_limit.clear(f"login:{user['email'].lower()}")
     logger.info(f"Password reset successful for: {user['email']}")
     return {"message": "Contraseña actualizada correctamente"}
 

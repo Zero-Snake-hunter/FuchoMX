@@ -1,11 +1,13 @@
 import logging
 
 from fastapi import FastAPI, APIRouter
+from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
 from config import ENABLE_MIGRATIONS
 from database import db
 from scheduler import shutdown_app, start_scheduler
+from rate_limit import ensure_indexes as ensure_rate_limit_indexes
 
 from routers import achievements as achievements_router
 from routers import admin as admin_router
@@ -61,20 +63,13 @@ async def ping():
 
 @api_router.api_route("/health/db", methods=["GET", "HEAD"])
 async def health_db():
-    import os
-    mongo_url = os.environ.get("MONGO_URL", "NOT_SET")
-    db_name = os.environ.get("DB_NAME", "quiniela_db")
+    # Público: no debe revelar conteos, nombre de DB, URL ni mensajes de error.
     try:
-        count = await db.users.count_documents({})
-        return {"status": "ok", "users": count, "db": db_name}
-    except Exception as e:
-        return {
-            "status": "error",
-            "error": str(e),
-            "mongo_url_set": mongo_url != "NOT_SET",
-            "mongo_url_prefix": mongo_url[:30] if mongo_url != "NOT_SET" else None,
-            "db": db_name,
-        }
+        await db.command("ping")
+        return {"status": "ok"}
+    except Exception:
+        logging.getLogger(__name__).exception("health_db: MongoDB no responde")
+        return JSONResponse(status_code=503, content={"status": "error"})
 
 
 @api_router.get("/")
@@ -106,4 +101,5 @@ app.add_middleware(
 )
 
 app.on_event("startup")(start_scheduler)
+app.on_event("startup")(ensure_rate_limit_indexes)
 app.on_event("shutdown")(shutdown_app)

@@ -17,6 +17,7 @@ en ejecuciones posteriores.
 import asyncio
 import os
 from pathlib import Path
+import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
 from dotenv import load_dotenv
 
@@ -27,7 +28,7 @@ DB_NAME = os.environ.get("DB_NAME", "quiniela_db")
 
 
 async def migrate() -> None:
-    client = AsyncIOMotorClient(MONGO_URL, tls=True, tlsAllowInvalidCertificates=True)
+    client = AsyncIOMotorClient(MONGO_URL, tls=True, tlsCAFile=certifi.where())
     db = client[DB_NAME]
 
     # Solo registros de QUINIELA aún no migrados

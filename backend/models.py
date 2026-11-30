@@ -1,15 +1,15 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
 class UserRegister(BaseModel):
     email: EmailStr
-    password: str
-    display_name: str
+    password: str = Field(min_length=6)
+    display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20)]
 
 
 class UserLogin(BaseModel):
