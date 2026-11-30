@@ -7,7 +7,7 @@ from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
-from seasons import jornada_season, season_query, select_active_jornada
+from seasons import is_superseded, jornada_season, last_finished_week, season_query, select_active_jornada
 from services.push_service import notify_jornada_open, notify_jornada_reminder
 from services.scores_service import (
     _fetch_365scores,
@@ -151,6 +151,15 @@ async def _auto_close_and_advance_jornada():
     )
 
     if jornada:
+        if await is_superseded(db, jornada, competition):
+            logger.warning(
+                f"Jornada {jornada['_id']} (week {jornada.get('week_number')}) reemplazada por una "
+                f"terminada más reciente; se cierra sin procesar ni avanzar."
+            )
+            await db.jornadas.update_one(
+                {"_id": jornada["_id"]}, {"$set": {"is_active": False, "status": "finished", "superseded": True}}
+            )
+            return
         matches = await db.matches.find({"jornada_id": jornada["_id"]}).to_list(100)
         # Guard adicional a apply_jornada_close_adjustments (que ya bloquea
         # esto): si el start_date de la jornada ni siquiera llegó, "todos
@@ -183,15 +192,9 @@ async def _auto_close_and_advance_jornada():
     upcoming_filter = {"status": "upcoming", "competition": competition, "type": {"$ne": "liguilla"}}
     if competition == "liga_mx":
         upcoming_filter = {"$and": [upcoming_filter, season_query(config.CURRENT_SEASON)]}
-        last_finished = await db.jornadas.find_one(
-            {"$and": [
-                {"competition": competition, "status": "finished", "week_number": {"$type": "number"}},
-                season_query(config.CURRENT_SEASON),
-            ]},
-            sort=[("week_number", -1)],
-        )
-        if last_finished and isinstance(last_finished.get("week_number"), int):
-            upcoming_filter["$and"].append({"week_number": {"$gt": last_finished["week_number"]}})
+        last_week = await last_finished_week(db, competition, config.CURRENT_SEASON)
+        if last_week is not None:
+            upcoming_filter["$and"].append({"week_number": {"$gt": last_week}})
     upcoming = await db.jornadas.find(upcoming_filter).sort("week_number", 1).to_list(50)
     for candidate in upcoming:
         match_count = await db.matches.count_documents({"jornada_id": candidate["_id"]})
@@ -345,7 +348,15 @@ async def _auto_update_scores():
             if finished_games and not live_games and not scheduled_games:
                 logger.info("🏁 Todos los partidos del día terminaron — verificando proceso")
                 jornada = await select_active_jornada(db, active_competition)
-                if jornada and not jornada.get("processed", False):
+                if jornada and await is_superseded(db, jornada, active_competition):
+                    logger.warning(
+                        f"Jornada {jornada['_id']} (week {jornada.get('week_number')}) reemplazada por una "
+                        f"terminada más reciente; se cierra sin procesar."
+                    )
+                    await db.jornadas.update_one(
+                        {"_id": jornada["_id"]}, {"$set": {"is_active": False, "status": "finished", "superseded": True}}
+                    )
+                elif jornada and not jornada.get("processed", False):
                     if jornada.get("type") == "liguilla":
                         phase = jornada.get("phase", "")
                         if jornada.get("status") == "upcoming":

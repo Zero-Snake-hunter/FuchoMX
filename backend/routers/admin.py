@@ -19,6 +19,7 @@ from services.liga_mx_stats_service import sync_match_stats_365, _normalize_play
 from real_liga_mx_data import CLAUSURA_2026_DATES
 from apertura_2026_data import APERTURA_2026_TEAMS
 from services.api_football_service import get_players_by_team as _af_get_players
+from seasons import select_active_jornada
 from services.push_service import notify_jornada_open
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ async def reset_jornada(week: int = None, reminder_hours: int = 2, current_user:
         return {"message": f"✅ Jornada {week} activada", "week_number": week, "jornada_id": str(target["_id"])}
 
     adv_competition = await get_active_competition()
-    current = await db.jornadas.find_one({"is_active": True, "competition": adv_competition})
+    current = await select_active_jornada(db, adv_competition)
     if not current:
         current = await db.jornadas.find_one(
             {"status": {"$ne": "finished"}, "competition": adv_competition},
@@ -646,7 +647,7 @@ async def activate_jornada(jornada_id: str, current_user: dict = Depends(get_adm
 
     await db.jornadas.update_one(
         {"_id": jornada_oid},
-        {"$set": {"is_active": True, "status": "in_progress"}},
+        {"$set": {"is_active": True, "status": "in_progress", "manual_activation": True}},
     )
     unlock_result = await db.matches.update_many(
         {"jornada_id": jornada_oid}, {"$set": {"locked": False}}
