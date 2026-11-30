@@ -38,3 +38,19 @@ async def test_register_guarda_display_name_recortado(auth_client, mock_db):
     assert r.status_code == 200
     user = await mock_db.users.find_one({"email": "ok@ejemplo.mx"})
     assert user["display_name"] == "Jorge"
+
+
+@pytest.mark.asyncio
+async def test_register_rechaza_password_menor_a_6(auth_client):
+    r = await auth_client.post("/api/auth/register", json={
+        "email": "corta@ejemplo.mx", "password": "12345", "display_name": "Pepe",
+    })
+    assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_register_acepta_password_de_6(auth_client):
+    r = await auth_client.post("/api/auth/register", json={
+        "email": "seis@ejemplo.mx", "password": "123456", "display_name": "Pepe",
+    })
+    assert r.status_code == 200

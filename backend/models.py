@@ -8,7 +8,7 @@ from pydantic import BaseModel, EmailStr, Field, StringConstraints
 
 class UserRegister(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=6)
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20)]
 
 
