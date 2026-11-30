@@ -193,3 +193,6 @@ credentials.json
 *.pem
 *.key
 .credentials
+
+# Contexto local de Claude Code (no versionar)
+CLAUDE.local.md
