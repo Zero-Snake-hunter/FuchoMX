@@ -2,9 +2,11 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
+from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
+from seasons import jornada_season, season_query
 from services.push_service import notify_jornada_open, notify_jornada_reminder
 from services.scores_service import (
     _fetch_365scores,
@@ -20,11 +22,13 @@ _scheduler_task: asyncio.Task | None = None
 
 # ── Liguilla phase processor ───────────────────────────────────────────────────
 
-async def _process_liguilla_phase(phase: str):
+async def _process_liguilla_phase(jornada: dict):
     """Procesa automáticamente una fase de liguilla cuando terminan todos sus partidos."""
-    jornada = await db.jornadas.find_one({"type": "liguilla", "phase": phase, "is_active": True})
-    if not jornada or jornada.get("processed"):
+    jornada = await db.jornadas.find_one({"_id": jornada["_id"], "is_active": True})
+    if not jornada or jornada.get("processed") or jornada.get("status") == "upcoming":
         return
+    phase = jornada.get("phase", "")
+    season = jornada_season(jornada)
 
     jornada_id = jornada["_id"]
     logger.info(f"🏆 Procesando liguilla fase: {phase}")
@@ -46,6 +50,10 @@ async def _process_liguilla_phase(phase: str):
         {"$set": {"processed": True, "is_active": False, "status": "finished"}}
     )
     logger.info(f"✅ Liguilla {phase} cerrada automáticamente")
+
+    if season != LEGACY_LIGUILLA_SEASON:
+        logger.info(f"🏆 Liguilla {season} fase {phase} cerrada")
+        return
 
     if phase == "semis":
         caz = await db.teams.find_one({"short_name": "CAZ"})
@@ -79,7 +87,9 @@ async def _process_liguilla_phase(phase: str):
 
             logger.info(f"🏆 Finalistas: {winner_left['name']} vs {winner_right['name']}")
 
-            final_jornada = await db.jornadas.find_one({"type": "liguilla", "phase": "final"})
+            final_jornada = await db.jornadas.find_one(
+                {"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]}
+            )
             if final_jornada:
                 await db.jornadas.update_one(
                     {"_id": final_jornada["_id"]},
@@ -325,7 +335,7 @@ async def _auto_update_scores():
                             logger.info(f"⏳ Liguilla {phase} en estado upcoming — esperando")
                         else:
                             try:
-                                await _process_liguilla_phase(phase)
+                                await _process_liguilla_phase(jornada)
                                 logger.info(f"🏆 Liguilla fase {phase} procesada automáticamente")
                             except Exception as e:
                                 logger.error(f"❌ Error procesando liguilla {phase}: {e}")

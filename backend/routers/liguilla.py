@@ -4,10 +4,12 @@ from datetime import datetime
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 
+from config import LEGACY_LIGUILLA_SEASON
 from database import db, get_active_competition
 from dependencies import get_admin_user, get_current_user, get_optional_user
 from models import BracketUpdateRequest
 from routers.teams import compute_standings
+from seasons import season_query
 
 logger = logging.getLogger(__name__)
 
@@ -202,9 +204,10 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
     team_map = {t["name"]: t["_id"] for t in teams}
 
     # Cuartos
-    if not await db.jornadas.find_one({"type": "liguilla", "phase": "cuartos"}):
+    if not await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "cuartos"}, season_query(LEGACY_LIGUILLA_SEASON)]}):
         cuartos_id = (await db.jornadas.insert_one({
             "week_number": 18, "type": "liguilla", "phase": "cuartos",
+            "season": LEGACY_LIGUILLA_SEASON,
             "title": "Liguilla Clausura 2026 — Cuartos",
             "active_teams": ["Pumas UNAM", "Guadalajara", "Cruz Azul", "Pachuca",
                              "Toluca", "Atlas", "Tigres UANL", "Club América"],
@@ -224,9 +227,10 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
         created.append("cuartos")
 
     # Semis
-    if not await db.jornadas.find_one({"type": "liguilla", "phase": "semis"}):
+    if not await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "semis"}, season_query(LEGACY_LIGUILLA_SEASON)]}):
         semis_id = (await db.jornadas.insert_one({
             "week_number": 19, "type": "liguilla", "phase": "semis",
+            "season": LEGACY_LIGUILLA_SEASON,
             "title": "Liguilla Clausura 2026 — Semifinales",
             "active_teams": ["Pumas UNAM", "Guadalajara", "Cruz Azul", "Pachuca"],
             "start_date": datetime(2026, 5, 14), "end_date": datetime(2026, 5, 17, 23, 59),
@@ -246,9 +250,10 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
         created.append("semis")
 
     # Final
-    if not await db.jornadas.find_one({"type": "liguilla", "phase": "final"}):
+    if not await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]}):
         await db.jornadas.insert_one({
             "week_number": 20, "type": "liguilla", "phase": "final",
+            "season": LEGACY_LIGUILLA_SEASON,
             "title": "Liguilla Clausura 2026 — Final",
             "active_teams": ["Cruz Azul"],
             "start_date": datetime(2026, 5, 22), "end_date": datetime(2026, 5, 25, 23, 59),
@@ -269,7 +274,7 @@ async def activate_liguilla_final(
     current_user: dict = Depends(get_admin_user)
 ):
     await db.jornadas.update_one(
-        {"type": "liguilla", "phase": "semis"},
+        {"$and": [{"type": "liguilla", "phase": "semis"}, season_query(LEGACY_LIGUILLA_SEASON)]},
         {"$set": {"is_active": False, "status": "finished", "processed": True}}
     )
 
@@ -277,7 +282,7 @@ async def activate_liguilla_final(
     finalist_name = team_map.get(finalist, finalist)
 
     await db.jornadas.update_one(
-        {"type": "liguilla", "phase": "final"},
+        {"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]},
         {"$set": {
             "active_teams": ["Cruz Azul", finalist_name],
             "is_active": True, "status": "upcoming",
@@ -286,7 +291,7 @@ async def activate_liguilla_final(
     )
 
     teams = await db.teams.find({"name": {"$in": ["Cruz Azul", finalist_name]}}).to_list(2)
-    final_jornada = await db.jornadas.find_one({"type": "liguilla", "phase": "final"})
+    final_jornada = await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]})
 
     if len(teams) == 2 and final_jornada:
         caz = next((t for t in teams if t["name"] == "Cruz Azul"), None)
