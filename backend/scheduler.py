@@ -2,11 +2,12 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
+import config
 from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
-from seasons import jornada_season, season_query
+from seasons import jornada_season, season_query, select_active_jornada
 from services.push_service import notify_jornada_open, notify_jornada_reminder
 from services.scores_service import (
     _fetch_365scores,
@@ -145,8 +146,8 @@ async def _auto_close_and_advance_jornada():
     ese fetch viene vacío y el resto del loop se salta por completo.
     """
     competition = await get_active_competition()
-    jornada = await db.jornadas.find_one(
-        {"is_active": True, "competition": competition, "type": {"$ne": "liguilla"}}
+    jornada = await select_active_jornada(
+        db, competition, extra={"type": {"$ne": "liguilla"}}
     )
 
     if jornada:
@@ -158,7 +159,7 @@ async def _auto_close_and_advance_jornada():
         # error cuando el auto-cierre las cerró en cascada antes de que
         # deep-clean-jornadas les quitara esos matches viejos.
         start_date = jornada.get("start_date")
-        started = bool(start_date) and start_date <= datetime.utcnow()
+        started = isinstance(start_date, datetime) and start_date <= datetime.utcnow()
         if matches and started and all(m.get("status") == "finished" for m in matches):
             result = await close_and_advance_jornada(jornada["_id"])
             next_info = result.get("next_jornada")
@@ -175,9 +176,23 @@ async def _auto_close_and_advance_jornada():
                 logger.info(f"🔁 Auto-scheduler: jornada {result['closed_week']} cerrada. Temporada terminada.")
         return
 
-    upcoming = await db.jornadas.find(
-        {"status": "upcoming", "competition": competition, "type": {"$ne": "liguilla"}}
-    ).sort("week_number", 1).to_list(50)
+    # Si hay otra jornada activa (p. ej. liguilla) no se abre ninguna nueva.
+    if await select_active_jornada(db, competition):
+        return
+
+    upcoming_filter = {"status": "upcoming", "competition": competition, "type": {"$ne": "liguilla"}}
+    if competition == "liga_mx":
+        upcoming_filter = {"$and": [upcoming_filter, season_query(config.CURRENT_SEASON)]}
+        last_finished = await db.jornadas.find_one(
+            {"$and": [
+                {"competition": competition, "status": "finished", "week_number": {"$type": "number"}},
+                season_query(config.CURRENT_SEASON),
+            ]},
+            sort=[("week_number", -1)],
+        )
+        if last_finished and isinstance(last_finished.get("week_number"), int):
+            upcoming_filter["$and"].append({"week_number": {"$gt": last_finished["week_number"]}})
+    upcoming = await db.jornadas.find(upcoming_filter).sort("week_number", 1).to_list(50)
     for candidate in upcoming:
         match_count = await db.matches.count_documents({"jornada_id": candidate["_id"]})
         if match_count == 0:
@@ -191,6 +206,28 @@ async def _auto_close_and_advance_jornada():
             f"{candidate['week_number']} activada automáticamente"
         )
         break
+
+
+async def _check_reminder(active_competition: str, now: datetime):
+    """Envía el recordatorio de picks de la jornada activa seleccionada, una sola vez."""
+    jornada_reminder = await select_active_jornada(db, active_competition)
+    if not jornada_reminder or jornada_reminder.get("notified_reminder") is True:
+        return
+    first_match = await db.matches.find_one(
+        {"jornada_id": jornada_reminder["_id"], "status": "scheduled"},
+        sort=[("start_at", 1)],
+    )
+    if first_match and first_match.get("start_at"):
+        reminder_hours = jornada_reminder.get("reminder_hours", 2)
+        reminder_time = first_match["start_at"] - timedelta(hours=reminder_hours)
+        if now >= reminder_time:
+            week = jornada_reminder.get("week_number", "?")
+            await notify_jornada_reminder(jornada_reminder["_id"], week, reminder_hours)
+            await db.jornadas.update_one(
+                {"_id": jornada_reminder["_id"]},
+                {"$set": {"notified_reminder": True}},
+            )
+            logger.info(f"✅ Recordatorio enviado para jornada {week}")
 
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
@@ -214,27 +251,7 @@ async def _auto_update_scores():
 
             # ── Recordatorio de picks (se evalúa en cada ciclo) ───────────────────
             try:
-                jornada_reminder = await db.jornadas.find_one(
-                    {"is_active": True, "notified_reminder": {"$ne": True}, "competition": active_competition}
-                )
-                if jornada_reminder:
-                    first_match = await db.matches.find_one(
-                        {"jornada_id": jornada_reminder["_id"], "status": "scheduled"},
-                        sort=[("start_at", 1)],
-                    )
-                    if first_match and first_match.get("start_at"):
-                        reminder_hours = jornada_reminder.get("reminder_hours", 2)
-                        reminder_time = first_match["start_at"] - timedelta(hours=reminder_hours)
-                        if now >= reminder_time:
-                            week = jornada_reminder.get("week_number", "?")
-                            await notify_jornada_reminder(
-                                jornada_reminder["_id"], week, reminder_hours
-                            )
-                            await db.jornadas.update_one(
-                                {"_id": jornada_reminder["_id"]},
-                                {"$set": {"notified_reminder": True}},
-                            )
-                            logger.info(f"✅ Recordatorio enviado para jornada {week}")
+                await _check_reminder(active_competition, now)
             except Exception as exc:
                 logger.error(f"❌ Error en check de recordatorio: {exc}")
             # ──────────────────────────────────────────────────────────────────────
@@ -264,7 +281,7 @@ async def _auto_update_scores():
             )
 
             if live_games or finished_games:
-                jornada = await db.jornadas.find_one({"is_active": True, "competition": active_competition})
+                jornada = await select_active_jornada(db, active_competition)
                 if jornada:
                     try:
                         scores_result = await _svc_get_match_results(str(jornada["_id"]), db)
@@ -327,7 +344,7 @@ async def _auto_update_scores():
 
             if finished_games and not live_games and not scheduled_games:
                 logger.info("🏁 Todos los partidos del día terminaron — verificando proceso")
-                jornada = await db.jornadas.find_one({"is_active": True, "competition": active_competition})
+                jornada = await select_active_jornada(db, active_competition)
                 if jornada and not jornada.get("processed", False):
                     if jornada.get("type") == "liguilla":
                         phase = jornada.get("phase", "")

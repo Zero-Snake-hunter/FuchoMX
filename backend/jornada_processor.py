@@ -6,6 +6,7 @@ from bson import ObjectId
 from achievements import check_and_award_achievements_after_jornada
 from database import db
 from fantasy_scoring import calculate_fantasy_points
+from seasons import jornada_season, season_query
 from scoring_penalties import apply_jornada_close_adjustments
 from services.player_stats_service import get_player_stats as _svc_get_player_stats
 from services.scores_service import get_match_results as _svc_get_match_results
@@ -163,7 +164,12 @@ async def close_and_advance_jornada(jornada_oid: ObjectId, reminder_hours: int =
     await db.jornadas.update_one({"_id": jornada_oid}, {"$set": {"status": "finished", "is_active": False}})
 
     next_jornada = await db.jornadas.find_one(
-        {"week_number": current_week + 1, "competition": competition}
+        {"$and": [
+            {"week_number": current_week + 1, "competition": competition},
+            {"status": {"$ne": "finished"}},
+            {"processed": {"$ne": True}},
+            season_query(jornada_season(jornada)),
+        ]}
     )
     next_info = None
     if next_jornada:
