@@ -14,6 +14,7 @@ import {
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import api from '../lib/api';
+import { getApiErrorMessage } from '../lib/apiError';
 
 export default function ResetPasswordScreen() {
   const router = useRouter();
@@ -52,10 +53,7 @@ export default function ResetPasswordScreen() {
       });
       router.replace('/(auth)/login');
     } catch (error: any) {
-      let msg = 'Ocurrió un error. Por favor intenta de nuevo.';
-      if (error.response?.data?.detail) msg = error.response.data.detail;
-      else if (error.message === 'Network Error') msg = 'Error de conexión. Verifica tu internet.';
-      setErrorMsg(msg);
+      setErrorMsg(getApiErrorMessage(error, 'Ocurrió un error. Por favor intenta de nuevo.'));
     } finally {
       setLoading(false);
     }

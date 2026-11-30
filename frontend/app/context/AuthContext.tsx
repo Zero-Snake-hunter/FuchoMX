@@ -1,6 +1,7 @@
 import React, { createContext, useState, useContext, useEffect, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from '../lib/api';
+import { getApiErrorMessage } from '../lib/apiError';
 
 interface User {
   id: string;
@@ -91,15 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.log('✅ [AuthContext] Login: Estado actualizado. Login completo.');
     } catch (error: any) {
       console.error('❌ [AuthContext] Login error:', error);
-      let message = 'Error al iniciar sesión';
-      if (error.response?.data?.detail) {
-        message = error.response.data.detail;
-      } else if (error.message === 'Network Error') {
-        message = 'Error de conexión. Verifica tu internet.';
-      } else if (error.code === 'ECONNABORTED') {
-        message = 'Tiempo de espera agotado. Intenta de nuevo.';
-      }
-      throw new Error(message);
+      throw new Error(getApiErrorMessage(error, 'Error al iniciar sesión'));
     }
   };
 
@@ -130,15 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.log('✅ [AuthContext] Register: Estado actualizado. Registro completo.');
     } catch (error: any) {
       console.error('❌ [AuthContext] Register error:', error);
-      let message = 'Error al registrarse';
-      if (error.response?.data?.detail) {
-        message = error.response.data.detail;
-      } else if (error.message === 'Network Error') {
-        message = 'Error de conexión. Verifica tu internet.';
-      } else if (error.code === 'ECONNABORTED') {
-        message = 'Tiempo de espera agotado. Intenta de nuevo.';
-      }
-      throw new Error(message);
+      throw new Error(getApiErrorMessage(error, 'Error al registrarse'));
     }
   };
 
