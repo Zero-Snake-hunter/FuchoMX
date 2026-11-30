@@ -1,3 +1,4 @@
+import html
 import logging
 import secrets
 from datetime import datetime, timedelta
@@ -94,12 +95,13 @@ async def get_me(current_user: dict = Depends(get_current_user)):
 
 
 def _recovery_email_html(display_name: str, reset_link: str) -> str:
+    safe_name = html.escape(display_name)
     return f"""
     <div style="background:#0a0a0a;padding:40px;font-family:sans-serif;max-width:480px;margin:0 auto;border-radius:8px">
       <h2 style="color:#E63946;margin:0 0 4px;font-size:20px;letter-spacing:1px">FUCHO MX</h2>
       <p style="color:#ffffff;font-size:18px;font-weight:bold;margin:0 0 16px">Recupera tu contraseña</p>
       <p style="color:#aaaaaa;font-size:14px;line-height:1.6;margin:0 0 24px">
-        Hola {display_name}, recibimos una solicitud para restablecer la contraseña de tu cuenta.
+        Hola {safe_name}, recibimos una solicitud para restablecer la contraseña de tu cuenta.
         Si no fuiste tú, ignora este correo.
       </p>
       <a href="{reset_link}"
