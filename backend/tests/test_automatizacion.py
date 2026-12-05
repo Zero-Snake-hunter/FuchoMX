@@ -105,3 +105,18 @@ async def test_current_no_cierra_jornada_recien_vencida_con_pendientes(fdb):
     assert res["jornada"]["id"] == str(jid)
     j = await fdb.jornadas.find_one({"_id": jid})
     assert j["is_active"] is True and j["processed"] is False
+
+
+@pytest.mark.asyncio
+async def test_liguilla_procesada_a_mano_se_cierra_sola(fdb):
+    jid, late, _ = await _jornada(fdb, type="liguilla", phase="semis")
+    await fdb.matches.update_one({"_id": late}, {"$set": {"status": "finished", "home_score": 0, "away_score": 0}})
+    await fdb.jornadas.update_one({"_id": jid}, {"$set": {"processed": True}})
+    await scheduler._sync_started_matches("liga_mx")
+    j = await fdb.jornadas.find_one({"_id": jid})
+    assert j["is_active"] is False and j["status"] == "finished"
+
+
+def test_pospuesto_no_se_consulta():
+    from match_state import awaiting_result
+    assert awaiting_result({"status": "postponed", "start_at": datetime(2026, 1, 1)}) is False

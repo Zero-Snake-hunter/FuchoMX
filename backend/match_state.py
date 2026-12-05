@@ -12,7 +12,7 @@ def all_settled(matches: list) -> bool:
 
 def awaiting_result(match: dict, now: datetime | None = None) -> bool:
     """Ya debió empezar y todavía no tiene resultado final: hay que consultarlo."""
-    if match.get("status") in ("finished", "cancelled"):
+    if match.get("status") in SETTLED_STATUSES:
         return False
     if match.get("status") == "live":
         return True

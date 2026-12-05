@@ -293,7 +293,15 @@ async def _sync_started_matches(competition: str) -> bool:
         matches = await db.matches.find(query).to_list(100)
     waiting = any(awaiting_result(m) for m in matches)
 
-    if jornada.get("type") != "liguilla" or jornada.get("processed") is True:
+    if jornada.get("type") != "liguilla":
+        return waiting
+    if jornada.get("processed") is True:
+        # Procesada a mano (/admin/process-jornada) pero aún activa: solo falta cerrarla.
+        if matches and all(m.get("status") == "finished" for m in matches):
+            await db.jornadas.update_one(
+                {"_id": jornada["_id"]},
+                {"$set": {"is_active": False, "status": "finished"}, "$unset": {"closing_at": ""}},
+            )
         return waiting
     if await is_superseded(db, jornada, competition):
         logger.warning(f"Jornada {jornada['_id']} (week {jornada.get('week_number')}) reemplazada "
