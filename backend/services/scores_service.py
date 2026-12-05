@@ -77,6 +77,8 @@ def _normalize_name(name: str) -> str:
         "Leon":                   "León",
         "Léon":                   "León",
         "Juarez":                 "Juárez",
+        "FC Juarez":              "Juárez",
+        "FC Juárez":              "Juárez",
         "Club America":           "Club América",
         "América":                "Club América",
         "Santos":                 "Santos Laguna",
