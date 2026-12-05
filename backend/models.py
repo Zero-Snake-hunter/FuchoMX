@@ -32,6 +32,7 @@ class UserResponse(BaseModel):
     avatar_base64: Optional[str] = None
     total_points: int = 0
     created_at: datetime
+    is_admin: bool = False
 
 
 class TokenResponse(BaseModel):
@@ -57,6 +58,7 @@ def serialize_user(user: dict) -> UserResponse:
         avatar_base64=user.get("avatar_base64"),
         total_points=user.get("total_points", 0),
         created_at=user["created_at"],
+        is_admin=user.get("role") == "admin",
     )
 
 
