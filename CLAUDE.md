@@ -93,10 +93,10 @@ server.py → routers/* + scheduler (solo bootstrap)
 
 ### Árbol de Sefirot
 Bot de acompañamiento espiritual cristiano interdenominacional vía WhatsApp.
-- **Repo:** `Zero-Snake-hunter/-arbol-de-Sefirot`
-- **Stack:** Node.js + Claude Haiku + WhatsApp Cloud API
-- **Deploy:** Railway
-- **Estado:** Pendiente verificación Meta para acceso público
+- **Repo:** `Zero-Snake-hunter/-arbol-de-Sefirot` (contiene el prompt y la versión anterior)
+- **Cómo corre hoy (desde ~ago-2026):** WhatsApp por Baileys dentro de OpenClaw en Cortana (agente `sefirot`), con Claude Haiku. Ver `proyectos/sefirot/CLAUDE.md`.
+- **Histórico (abr-may 2026):** Node.js + WhatsApp Cloud API de Meta en Railway. Se dejó por la verificación de Meta estancada. Revisar si el servicio de Railway sigue activo.
+- **Estado:** Jorge revisa la verificación de Meta para volver a la API oficial.
 
 ### Distrito Digital (DD)
 Agencia de marketing digital para PyMEs en Aguascalientes.
@@ -118,7 +118,7 @@ Agencia de marketing digital para PyMEs en Aguascalientes.
 - FuchoMX API (FastAPI)
 
 ### Railway
-- Árbol de Sefirot (Node.js)
+- Servicio anterior de Árbol de Sefirot (histórico; verificar si sigue corriendo)
 - n8n (pendiente instalar)
 
 ### Google Drive estructura
@@ -164,7 +164,7 @@ gh repo clone Zero-Snake-hunter/-arbol-de-Sefirot
 ## 🔴 Reglas críticas
 
 - **NUNCA** hacer push a main sin revisar que no hay jornadas activas en FuchoMX
-- **NUNCA** modificar variables de entorno en Render (FuchoMX) o Railway (Árbol de Sefirot) sin confirmación
+- **NUNCA** modificar variables de entorno en Render (FuchoMX) o Railway sin confirmación
 - **NUNCA** borrar archivos — mover a carpeta backup o usar git
 - **NUNCA** enviar correos o mensajes sin confirmación explícita de Jorge
 - **NUNCA** commitear credenciales, tokens o contraseñas
