@@ -30,7 +30,7 @@ async def _process_liguilla_phase(jornada: dict):
 
     Reclama la fase de forma atómica (campo `closing_at`) para que dos llamadas
     concurrentes no la procesen dos veces. Si termina sin marcarla como procesada,
-    libera el reclamo; un reclamo de más de 10 minutos (p. ej. tras una caída) se
+    libera el reclamo; un reclamo de más de 30 minutos (p. ej. tras una caída) se
     considera abandonado y puede volver a reclamarse.
     """
     now = datetime.utcnow()
@@ -39,7 +39,7 @@ async def _process_liguilla_phase(jornada: dict):
             {"_id": jornada["_id"], "is_active": True, "processed": {"$ne": True},
              "status": {"$ne": "upcoming"}},
             {"$or": [{"closing_at": {"$exists": False}}, {"closing_at": None},
-                     {"closing_at": {"$lt": now - timedelta(minutes=10)}}]},
+                     {"closing_at": {"$lt": now - timedelta(minutes=30)}}]},
         ]},
         {"$set": {"closing_at": now}},
         return_document=ReturnDocument.AFTER,

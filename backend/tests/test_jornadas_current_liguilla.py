@@ -140,7 +140,7 @@ async def test_process_liguilla_phase_pendientes_libera_reclamo(real_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("minutes_ago,closed", [(15, True), (1, False)])
+@pytest.mark.parametrize("minutes_ago,closed", [(35, True), (15, False)])
 async def test_reclamo_abandonado_expira(real_db, minutes_ago, closed):
     jid = await _semis(real_db, ["finished", "finished"])
     claim = (datetime.utcnow() - timedelta(minutes=minutes_ago)).replace(microsecond=0)
