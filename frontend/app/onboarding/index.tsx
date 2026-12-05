@@ -45,7 +45,7 @@ const SLIDES = [
       {
         icon: '📝',
         name: 'QUINIELA',
-        desc: 'Predice resultados de cada partido. 1 acierto = 1 punto.',
+        desc: 'Predice resultados de cada partido. 1 acierto = 3 puntos.',
         color: '#E63946',
       },
       {

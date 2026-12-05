@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime
 
@@ -7,6 +8,7 @@ from achievements import check_and_award_achievements_after_jornada
 from database import db
 from fantasy_scoring import calculate_fantasy_points
 from match_state import all_settled
+from quiniela_points import add_missing_points
 from seasons import next_week_query
 from scoring_penalties import apply_jornada_close_adjustments
 from services.player_stats_service import get_player_stats as _svc_get_player_stats
@@ -14,8 +16,17 @@ from services.scores_service import get_match_results as _svc_get_match_results
 
 logger = logging.getLogger(__name__)
 
+# El scheduler y /jornadas/current corren en el mismo proceso y podrían procesar a
+# la vez la misma jornada: en serie, el segundo ya ve los puntos del primero.
+_process_lock = asyncio.Lock()
+
 
 async def _process_jornada_core(jornada_id: str) -> dict:
+    async with _process_lock:
+        return await _process_jornada_unlocked(jornada_id)
+
+
+async def _process_jornada_unlocked(jornada_id: str) -> dict:
     """
     Orquesta el procesamiento completo de una jornada:
     1. Resultados de partidos (365Scores → ESPN fallback)
@@ -81,23 +92,10 @@ async def _process_jornada_core(jornada_id: str) -> dict:
                     if s.get("match_id") in match_results_map
                     and s["selection"] == match_results_map[s["match_id"]]
                 )
-                key = {"user_id": uid, "jornada_id": jornada_obj_id, "source": "QUINIELA"}
-                logged = await db.points_log.find(key).to_list(100)
-                # Solo se suma lo que falta: reprocesar no duplica y los partidos
-                # que terminan después sí cuentan. Nunca resta puntos ya dados.
-                missing = pts - sum(e.get("points", 0) for e in logged)
-                if missing <= 0:
-                    continue
-                if logged:
-                    await db.points_log.update_one(
-                        {"_id": logged[0]["_id"]}, {"$inc": {"points": missing}}
-                    )
-                else:
-                    await db.points_log.insert_one(
-                        {**key, "points": missing, "created_at": datetime.utcnow()}
-                    )
-                await db.users.update_one({"_id": uid}, {"$inc": {"total_points": missing}})
-                quiniela_updated += 1
+                # Solo suma lo que falta: reprocesar no duplica y los partidos
+                # que terminan después sí cuentan.
+                if await add_missing_points(uid, jornada_obj_id, pts) > 0:
+                    quiniela_updated += 1
     except Exception as exc:
         logger.error(f"  ❌ Quiniela points error: {exc}")
 
@@ -119,7 +117,7 @@ async def _process_jornada_core(jornada_id: str) -> dict:
 
     # Paso 5: Logros (llevan rachas: solo una vez, con la jornada completa)
     achievements_awarded = 0
-    if complete:
+    if complete and jornada.get("processed") is not True:
         try:
             user_ids = await db.users.distinct("_id", {})
             for uid in user_ids:
@@ -128,6 +126,7 @@ async def _process_jornada_core(jornada_id: str) -> dict:
         except Exception as exc:
             logger.error(f"  ❌ Achievements error: {exc}")
 
+    if complete:
         await db.jornadas.update_one(
             {"_id": jornada_obj_id},
             {"$set": {"processed": True, "processed_at": datetime.utcnow()}},

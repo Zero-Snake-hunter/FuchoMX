@@ -601,7 +601,7 @@ export default function LeagueDetailScreen() {
       >
         <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowRulesTooltip(false)}>
           <View style={[styles.tooltipBox, { top: tooltipPos.top, left: tooltipPos.left }]}>
-            <Text style={styles.tooltipText}>✅ Acierto = +1 pt · ❌ Sin selección = -1 pt</Text>
+            <Text style={styles.tooltipText}>✅ Acierto = +3 pts · ❌ Sin selección = -1 pt</Text>
           </View>
         </Pressable>
       </Modal>

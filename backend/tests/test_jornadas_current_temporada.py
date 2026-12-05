@@ -190,6 +190,7 @@ async def _run_one_loop(scheduler, monkeypatch, db):
     monkeypatch.setattr(scheduler, "_check_reminder", AsyncMock())
     monkeypatch.setattr("jornada_processor.db", db)
     monkeypatch.setattr(scheduler, "notify_jornada_open", AsyncMock())
+    monkeypatch.setattr(scheduler, "run_liguilla_automation", AsyncMock())
     monkeypatch.setattr(scheduler, "_fetch_365scores", AsyncMock(return_value=[{"statusGroup": finished}]))
     monkeypatch.setattr(scheduler, "_svc_get_match_results", AsyncMock(return_value={}))
     monkeypatch.setattr(scheduler.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError))
