@@ -499,7 +499,7 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
         })
 
     jornada_fields = {"start_date": start_date, "end_date": end_date, "title": title,
-                      "active_teams": active_teams, "is_active": True}
+                      "active_teams": active_teams, "is_active": True, "stage_num": body.stage_num}
     if existing:
         await db.jornadas.update_one({"_id": jornada_id}, {"$set": jornada_fields})
     else:

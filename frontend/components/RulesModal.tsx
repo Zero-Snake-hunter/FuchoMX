@@ -69,7 +69,7 @@ export function RulesModal({ visible, onClose, initialTab = 'quiniela' }: RulesM
 
                 <SectionTitle>Reglas de puntos</SectionTitle>
                 <Rule icon="✅">
-                  <Text style={s.bold}>Acierto:</Text> +1 punto por partido.
+                  <Text style={s.bold}>Acierto:</Text> +3 puntos por partido.
                 </Rule>
                 <Rule icon="⛔">
                   <Text style={s.bold}>Sin selección al cierre:</Text> -1 punto por partido sin elegir.

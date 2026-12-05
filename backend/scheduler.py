@@ -9,6 +9,7 @@ from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
+from liguilla_auto import run_liguilla_automation
 from match_state import awaiting_result
 from seasons import is_superseded, jornada_season, last_finished_week, season_query, select_active_jornada
 from services.push_service import notify_jornada_open, notify_jornada_reminder
@@ -361,6 +362,13 @@ async def _auto_update_scores():
                 await _auto_close_and_advance_jornada()
             except Exception as exc:
                 logger.error(f"❌ Error en auto cierre/apertura de jornada: {exc}")
+            # ──────────────────────────────────────────────────────────────────────
+
+            # ── Liguilla: horarios de la fase activa y carga de la siguiente ──────
+            try:
+                await run_liguilla_automation(active_competition, now)
+            except Exception as exc:
+                logger.error(f"❌ Error en la liguilla automática: {exc}")
             # ──────────────────────────────────────────────────────────────────────
 
             games = await _fetch_365scores(today_start, today_end)

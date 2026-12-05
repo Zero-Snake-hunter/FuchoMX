@@ -13,7 +13,7 @@ from routers import teams
 @pytest.fixture
 def fdb(monkeypatch):
     fake = AsyncMongoMockClient()["fucho_test"]
-    for mod in ("scheduler", "jornada_processor", "scoring_penalties", "fantasy_scoring",
+    for mod in ("scheduler", "jornada_processor", "scoring_penalties", "fantasy_scoring", "quiniela_points",
                 "achievements", "routers.teams"):
         monkeypatch.setattr(f"{mod}.db", fake)
     for mod in (scheduler, teams):

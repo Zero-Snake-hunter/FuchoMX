@@ -13,7 +13,7 @@ import scheduler
 @pytest.fixture
 def fdb(monkeypatch):
     fake = AsyncMongoMockClient()["fucho_test"]
-    for mod in ("scheduler", "jornada_processor", "scoring_penalties", "fantasy_scoring", "achievements"):
+    for mod in ("scheduler", "jornada_processor", "scoring_penalties", "fantasy_scoring", "quiniela_points", "achievements"):
         monkeypatch.setattr(f"{mod}.db", fake)
     monkeypatch.setattr(jornada_processor, "_svc_get_match_results",
                         AsyncMock(return_value={"matches_updated": 0, "matches_total": 2}))

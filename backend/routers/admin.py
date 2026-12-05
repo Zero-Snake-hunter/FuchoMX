@@ -14,6 +14,7 @@ from database import db, get_active_competition
 from dependencies import get_admin_user
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
+from quiniela_points import recover_quiniela_points
 from models import UpdateScoreRequest, UpdateRostersRequest
 from services.liga_mx_stats_service import sync_match_stats_365, _normalize_player_name
 from real_liga_mx_data import CLAUSURA_2026_DATES
@@ -372,6 +373,13 @@ async def calculate_jornada_points(jornada_id: str, current_user: dict = Depends
     logger.info(f"Calculated points for jornada {jornada_id}: {users_updated} users, {total_points_awarded} points")
     return {"message": "Puntos calculados exitosamente", "jornada_id": jornada_id,
             "users_updated": users_updated, "total_points_awarded": total_points_awarded}
+
+
+@router.post("/admin/quiniela/recuperar-puntos")
+async def recuperar_puntos_quiniela(dry_run: bool = True, current_user: dict = Depends(get_admin_user)):
+    """Abona aciertos no sumados en jornadas ya terminadas; sin castigos ni bonus.
+    Por defecto solo reporta (dry_run=true)."""
+    return await recover_quiniela_points(dry_run=dry_run)
 
 
 @router.post("/admin/process-jornada/{jornada_id}")
