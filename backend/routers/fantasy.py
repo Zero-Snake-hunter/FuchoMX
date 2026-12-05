@@ -9,7 +9,8 @@ from achievements import award_achievement
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
 from database import db, get_active_competition
 from dependencies import get_current_user
-from fantasy_scoring import calculate_player_points
+from match_state import has_started
+from fantasy_scoring import calculate_player_points, playable_player_stats
 from models import FantasyLineupSubmit, FantasyTeamCreate
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,15 @@ async def submit_fantasy_lineup(
             detail="Ya enviaste tu alineación para esta jornada"
         )
 
+    # El once se cierra con el primer partido que cuenta; los que se cargaron
+    # ya empezados (closed_on_load) no puntúan y no lo cierran.
+    matches = await db.matches.find({"jornada_id": jornada_id}).to_list(100)
+    if any(has_started(m) for m in matches if not m.get("closed_on_load")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La jornada ya comenzó — el once se cierra con el primer partido"
+        )
+
     if len(lineup.players) != 11:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -353,9 +363,7 @@ async def get_fantasy_results(
     if not lineup_items:
         return {"has_lineup": False, "players": [], "total_points": 0}
 
-    all_stats = await db.player_match_stats.find(
-        {"jornada_id": jornada_obj_id}
-    ).to_list(5000)
+    all_stats = await playable_player_stats(jornada_obj_id, db)
     stats_by_player_id = {s["player_id"]: s for s in all_stats}
 
     players_result = []

@@ -35,3 +35,11 @@ ENABLE_MIGRATIONS = os.environ.get('ENABLE_MIGRATIONS', 'false').lower() == 'tru
 # Email (Resend)
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://fucho.com.mx')
+
+# Temporada en curso.
+CURRENT_SEASON = "Apertura 2026"
+# Jornadas sin campo "season": liguilla -> LEGACY_LIGUILLA_SEASON; regular ->
+# LEGACY_REGULAR_SEASON. Son valores fijos: no cambiarlos al cambiar de
+# temporada; las jornadas nuevas deben llevar "season" explícito.
+LEGACY_LIGUILLA_SEASON = "Clausura 2026"
+LEGACY_REGULAR_SEASON = "Apertura 2026"

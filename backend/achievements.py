@@ -158,7 +158,8 @@ async def check_and_award_achievements_after_jornada(user_id, jornada_id: str) -
 
     # 2. Partidos correctos esta jornada
     matches = await db.matches.find({
-        "jornada_id": jornada_obj_id, "status": "finished"
+        "jornada_id": jornada_obj_id, "status": "finished",
+        "closed_on_load": {"$ne": True},  # nunca admitieron picks
     }).to_list(100)
 
     correct_this_jornada = 0

@@ -2,9 +2,15 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
+from pymongo import ReturnDocument
+
+import config
+from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
+from match_state import awaiting_result
+from seasons import is_superseded, jornada_season, last_finished_week, season_query, select_active_jornada
 from services.push_service import notify_jornada_open, notify_jornada_reminder
 from services.scores_service import (
     _fetch_365scores,
@@ -20,11 +26,38 @@ _scheduler_task: asyncio.Task | None = None
 
 # ── Liguilla phase processor ───────────────────────────────────────────────────
 
-async def _process_liguilla_phase(phase: str):
-    """Procesa automáticamente una fase de liguilla cuando terminan todos sus partidos."""
-    jornada = await db.jornadas.find_one({"type": "liguilla", "phase": phase, "is_active": True})
-    if not jornada or jornada.get("processed"):
+async def _process_liguilla_phase(jornada: dict):
+    """Procesa automáticamente una fase de liguilla cuando terminan todos sus partidos.
+
+    Reclama la fase de forma atómica (campo `closing_at`) para que dos llamadas
+    concurrentes no la procesen dos veces. Si termina sin marcarla como procesada,
+    libera el reclamo; un reclamo de más de 30 minutos (p. ej. tras una caída) se
+    considera abandonado y puede volver a reclamarse.
+    """
+    now = datetime.utcnow()
+    claimed = await db.jornadas.find_one_and_update(
+        {"$and": [
+            {"_id": jornada["_id"], "is_active": True, "processed": {"$ne": True},
+             "status": {"$ne": "upcoming"}},
+            {"$or": [{"closing_at": {"$exists": False}}, {"closing_at": None},
+                     {"closing_at": {"$lt": now - timedelta(minutes=30)}}]},
+        ]},
+        {"$set": {"closing_at": now}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if claimed is None:
         return
+    try:
+        await _process_claimed_liguilla_phase(claimed)
+    finally:
+        await db.jornadas.update_one(
+            {"_id": claimed["_id"], "processed": {"$ne": True}}, {"$unset": {"closing_at": ""}}
+        )
+
+
+async def _process_claimed_liguilla_phase(jornada: dict):
+    phase = jornada.get("phase", "")
+    season = jornada_season(jornada)
 
     jornada_id = jornada["_id"]
     logger.info(f"🏆 Procesando liguilla fase: {phase}")
@@ -35,17 +68,27 @@ async def _process_liguilla_phase(phase: str):
         logger.info(f"⏳ Liguilla {phase}: {len(pending)} partidos pendientes")
         return
 
-    try:
-        scores_result = await _svc_get_match_results(str(jornada_id), db)
-        logger.info(f"✅ Liguilla {phase} scores: {scores_result.get('matches_updated', 0)} actualizados")
-    except Exception as e:
-        logger.error(f"❌ Error calculando scores liguilla {phase}: {e}")
+    if season != LEGACY_LIGUILLA_SEASON:
+        # Mismo proceso que una jornada regular: marcadores, castigos/bonus,
+        # puntos de Quiniela y Once, logros. Si falla, la fase no se cierra y se
+        # reintenta; los puntos ya aplicados no se duplican.
+        await _process_jornada_core(str(jornada_id))
+    else:
+        try:
+            scores_result = await _svc_get_match_results(str(jornada_id), db)
+            logger.info(f"✅ Liguilla {phase} scores: {scores_result.get('matches_updated', 0)} actualizados")
+        except Exception as e:
+            logger.error(f"❌ Error calculando scores liguilla {phase}: {e}")
 
     await db.jornadas.update_one(
         {"_id": jornada_id},
-        {"$set": {"processed": True, "is_active": False, "status": "finished"}}
+        {"$set": {"processed": True, "is_active": False, "status": "finished"}, "$unset": {"closing_at": ""}}
     )
     logger.info(f"✅ Liguilla {phase} cerrada automáticamente")
+
+    if season != LEGACY_LIGUILLA_SEASON:
+        logger.info(f"🏆 Liguilla {season} fase {phase} cerrada")
+        return
 
     if phase == "semis":
         caz = await db.teams.find_one({"short_name": "CAZ"})
@@ -79,7 +122,9 @@ async def _process_liguilla_phase(phase: str):
 
             logger.info(f"🏆 Finalistas: {winner_left['name']} vs {winner_right['name']}")
 
-            final_jornada = await db.jornadas.find_one({"type": "liguilla", "phase": "final"})
+            final_jornada = await db.jornadas.find_one(
+                {"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]}
+            )
             if final_jornada:
                 await db.jornadas.update_one(
                     {"_id": final_jornada["_id"]},
@@ -135,11 +180,20 @@ async def _auto_close_and_advance_jornada():
     ese fetch viene vacío y el resto del loop se salta por completo.
     """
     competition = await get_active_competition()
-    jornada = await db.jornadas.find_one(
-        {"is_active": True, "competition": competition, "type": {"$ne": "liguilla"}}
+    jornada = await select_active_jornada(
+        db, competition, extra={"type": {"$ne": "liguilla"}}
     )
 
     if jornada:
+        if await is_superseded(db, jornada, competition):
+            logger.warning(
+                f"Jornada {jornada['_id']} (week {jornada.get('week_number')}) reemplazada por una "
+                f"terminada más reciente; se cierra sin procesar ni avanzar."
+            )
+            await db.jornadas.update_one(
+                {"_id": jornada["_id"]}, {"$set": {"is_active": False, "status": "finished", "superseded": True}}
+            )
+            return
         matches = await db.matches.find({"jornada_id": jornada["_id"]}).to_list(100)
         # Guard adicional a apply_jornada_close_adjustments (que ya bloquea
         # esto): si el start_date de la jornada ni siquiera llegó, "todos
@@ -148,7 +202,7 @@ async def _auto_close_and_advance_jornada():
         # error cuando el auto-cierre las cerró en cascada antes de que
         # deep-clean-jornadas les quitara esos matches viejos.
         start_date = jornada.get("start_date")
-        started = bool(start_date) and start_date <= datetime.utcnow()
+        started = isinstance(start_date, datetime) and start_date <= datetime.utcnow()
         if matches and started and all(m.get("status") == "finished" for m in matches):
             result = await close_and_advance_jornada(jornada["_id"])
             next_info = result.get("next_jornada")
@@ -165,9 +219,17 @@ async def _auto_close_and_advance_jornada():
                 logger.info(f"🔁 Auto-scheduler: jornada {result['closed_week']} cerrada. Temporada terminada.")
         return
 
-    upcoming = await db.jornadas.find(
-        {"status": "upcoming", "competition": competition, "type": {"$ne": "liguilla"}}
-    ).sort("week_number", 1).to_list(50)
+    # Si hay otra jornada activa (p. ej. liguilla) no se abre ninguna nueva.
+    if await select_active_jornada(db, competition):
+        return
+
+    upcoming_filter = {"status": "upcoming", "competition": competition, "type": {"$ne": "liguilla"}}
+    if competition == "liga_mx":
+        upcoming_filter = {"$and": [upcoming_filter, season_query(config.CURRENT_SEASON)]}
+        last_week = await last_finished_week(db, competition, config.CURRENT_SEASON)
+        if last_week is not None:
+            upcoming_filter["$and"].append({"week_number": {"$gt": last_week}})
+    upcoming = await db.jornadas.find(upcoming_filter).sort("week_number", 1).to_list(50)
     for candidate in upcoming:
         match_count = await db.matches.count_documents({"jornada_id": candidate["_id"]})
         if match_count == 0:
@@ -183,6 +245,82 @@ async def _auto_close_and_advance_jornada():
         break
 
 
+async def _check_reminder(active_competition: str, now: datetime):
+    """Envía el recordatorio de picks de la jornada activa seleccionada, una sola vez."""
+    jornada_reminder = await select_active_jornada(db, active_competition)
+    if not jornada_reminder or jornada_reminder.get("notified_reminder") is True:
+        return
+    first_match = await db.matches.find_one(
+        {"jornada_id": jornada_reminder["_id"], "status": "scheduled"},
+        sort=[("start_at", 1)],
+    )
+    if first_match and first_match.get("start_at"):
+        reminder_hours = jornada_reminder.get("reminder_hours", 2)
+        reminder_time = first_match["start_at"] - timedelta(hours=reminder_hours)
+        if now >= reminder_time:
+            week = jornada_reminder.get("week_number", "?")
+            await notify_jornada_reminder(jornada_reminder["_id"], week, reminder_hours)
+            await db.jornadas.update_one(
+                {"_id": jornada_reminder["_id"]},
+                {"$set": {"notified_reminder": True}},
+            )
+            logger.info(f"✅ Recordatorio enviado para jornada {week}")
+
+
+async def _sync_started_matches(competition: str) -> bool:
+    """Actualiza los resultados de la jornada activa mientras tenga partidos que ya
+    debieron empezar y no han terminado. Se decide con nuestros propios partidos,
+    no con el feed de "hoy" (UTC): un partido que quedara fuera de ese día nunca
+    llegaba a "finished" y la jornada no avanzaba.
+
+    Una fase de liguilla se cierra aquí cuando terminan todos sus partidos; la
+    jornada regular la cierra _auto_close_and_advance_jornada.
+    Retorna True si quedan resultados por esperar.
+    """
+    jornada = await select_active_jornada(db, competition)
+    if not jornada:
+        return False
+    query = {"jornada_id": jornada["_id"]}
+    matches = await db.matches.find(query).to_list(100)
+    if any(awaiting_result(m) for m in matches):
+        try:
+            result = await _svc_get_match_results(str(jornada["_id"]), db)
+            if result.get("matches_updated", 0) > 0:
+                logger.info(f"✅ Scheduler: {result['matches_updated']} partidos actualizados "
+                            f"en jornada {jornada.get('week_number')}")
+        except Exception as exc:
+            logger.error(f"❌ Scheduler scores error: {exc}")
+        matches = await db.matches.find(query).to_list(100)
+    waiting = any(awaiting_result(m) for m in matches)
+
+    if jornada.get("type") != "liguilla":
+        return waiting
+    if jornada.get("processed") is True:
+        # Procesada a mano (/admin/process-jornada) pero aún activa: solo falta cerrarla.
+        if matches and all(m.get("status") == "finished" for m in matches):
+            await db.jornadas.update_one(
+                {"_id": jornada["_id"]},
+                {"$set": {"is_active": False, "status": "finished"}, "$unset": {"closing_at": ""}},
+            )
+        return waiting
+    if await is_superseded(db, jornada, competition):
+        logger.warning(f"Jornada {jornada['_id']} (week {jornada.get('week_number')}) reemplazada "
+                       f"por una terminada más reciente; se cierra sin procesar.")
+        await db.jornadas.update_one(
+            {"_id": jornada["_id"]}, {"$set": {"is_active": False, "status": "finished", "superseded": True}}
+        )
+        return False
+    if matches and all(m.get("status") == "finished" for m in matches):
+        start = jornada.get("start_date")
+        if jornada.get("status") == "upcoming" and isinstance(start, datetime) and start <= datetime.utcnow():
+            await db.jornadas.update_one({"_id": jornada["_id"]}, {"$set": {"status": "in_progress"}})
+        try:
+            await _process_liguilla_phase(jornada)
+        except Exception as exc:
+            logger.error(f"❌ Error procesando liguilla {jornada.get('phase')}: {exc}")
+    return waiting
+
+
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
 async def _auto_update_scores():
@@ -191,7 +329,7 @@ async def _auto_update_scores():
     - Partidos live → actualiza scores cada 45 s.
     - Partidos programados hoy → revisa cada 120 s.
     - Sin partidos hoy → duerme 10 min.
-    - Cuando todos terminan → procesa la jornada automáticamente.
+    - Resultados, cierre y avance se deciden con los partidos de la jornada activa.
     """
     logger.info("🤖 Auto-scheduler iniciado")
 
@@ -204,29 +342,17 @@ async def _auto_update_scores():
 
             # ── Recordatorio de picks (se evalúa en cada ciclo) ───────────────────
             try:
-                jornada_reminder = await db.jornadas.find_one(
-                    {"is_active": True, "notified_reminder": {"$ne": True}, "competition": active_competition}
-                )
-                if jornada_reminder:
-                    first_match = await db.matches.find_one(
-                        {"jornada_id": jornada_reminder["_id"], "status": "scheduled"},
-                        sort=[("start_at", 1)],
-                    )
-                    if first_match and first_match.get("start_at"):
-                        reminder_hours = jornada_reminder.get("reminder_hours", 2)
-                        reminder_time = first_match["start_at"] - timedelta(hours=reminder_hours)
-                        if now >= reminder_time:
-                            week = jornada_reminder.get("week_number", "?")
-                            await notify_jornada_reminder(
-                                jornada_reminder["_id"], week, reminder_hours
-                            )
-                            await db.jornadas.update_one(
-                                {"_id": jornada_reminder["_id"]},
-                                {"$set": {"notified_reminder": True}},
-                            )
-                            logger.info(f"✅ Recordatorio enviado para jornada {week}")
+                await _check_reminder(active_competition, now)
             except Exception as exc:
                 logger.error(f"❌ Error en check de recordatorio: {exc}")
+            # ──────────────────────────────────────────────────────────────────────
+
+            # ── Resultados pendientes de la jornada activa (cada ciclo) ───────────
+            waiting = False
+            try:
+                waiting = await _sync_started_matches(active_competition)
+            except Exception as exc:
+                logger.error(f"❌ Error actualizando resultados pendientes: {exc}")
             # ──────────────────────────────────────────────────────────────────────
 
             # ── Cierre/apertura automática de jornadas (se evalúa en cada ciclo,
@@ -241,7 +367,7 @@ async def _auto_update_scores():
 
             if not games:
                 logger.debug("📅 Sin partidos hoy. Próxima revisión en 10 min.")
-                await asyncio.sleep(600)
+                await asyncio.sleep(120 if waiting else 600)
                 continue
 
             live_games      = [g for g in games if _STATUS_MAP.get(g.get("statusGroup", 1)) == "live"]
@@ -252,20 +378,6 @@ async def _auto_update_scores():
                 f"⚽ Partidos hoy: {len(games)} total | "
                 f"{len(live_games)} live | {len(finished_games)} terminados | {len(scheduled_games)} pendientes"
             )
-
-            if live_games or finished_games:
-                jornada = await db.jornadas.find_one({"is_active": True, "competition": active_competition})
-                if jornada:
-                    try:
-                        scores_result = await _svc_get_match_results(str(jornada["_id"]), db)
-                        updated = scores_result.get("matches_updated", 0)
-                        if updated > 0:
-                            logger.info(
-                                f"✅ Scheduler: {updated} partidos actualizados en "
-                                f"jornada {jornada.get('week_number')}"
-                            )
-                    except Exception as e:
-                        logger.error(f"❌ Scheduler scores error: {e}")
 
             # ── World Cup auto-processing ──────────────────────────────────────
             try:
@@ -315,42 +427,7 @@ async def _auto_update_scores():
                 logger.error(f"❌ Error en WC auto-processing: {exc}")
             # ──────────────────────────────────────────────────────────────────
 
-            if finished_games and not live_games and not scheduled_games:
-                logger.info("🏁 Todos los partidos del día terminaron — verificando proceso")
-                jornada = await db.jornadas.find_one({"is_active": True, "competition": active_competition})
-                if jornada and not jornada.get("processed", False):
-                    if jornada.get("type") == "liguilla":
-                        phase = jornada.get("phase", "")
-                        if jornada.get("status") == "upcoming":
-                            logger.info(f"⏳ Liguilla {phase} en estado upcoming — esperando")
-                        else:
-                            try:
-                                await _process_liguilla_phase(phase)
-                                logger.info(f"🏆 Liguilla fase {phase} procesada automáticamente")
-                            except Exception as e:
-                                logger.error(f"❌ Error procesando liguilla {phase}: {e}")
-                    else:
-                        # Guard: la jornada activa en este punto pudo haber sido
-                        # activada recién en este mismo ciclo (por
-                        # _auto_close_and_advance_jornada, más arriba en el loop)
-                        # y todavía no tener ningún partido jugado — sin este
-                        # check se marcaría processed=True de más y ya nunca se
-                        # reprocesaría cuando sus partidos sí terminen.
-                        has_finished_matches = await db.matches.count_documents(
-                            {"jornada_id": jornada["_id"], "status": "finished"}
-                        ) > 0
-                        if has_finished_matches:
-                            try:
-                                proc_result = await _process_jornada_core(str(jornada["_id"]))
-                                logger.info(
-                                    f"🎉 Jornada {jornada.get('week_number')} procesada: "
-                                    f"quiniela={proc_result.get('quiniela_updated')} usuarios, "
-                                    f"fantasy={proc_result.get('fantasy_updated')} equipos"
-                                )
-                            except Exception as e:
-                                logger.error(f"❌ Scheduler process_jornada error: {e}")
-
-            sleep_secs = 45 if live_games else (120 if scheduled_games else 300)
+            sleep_secs = 45 if live_games else (120 if (scheduled_games or waiting) else 300)
             logger.debug(f"⏱ Próxima actualización en {sleep_secs}s")
             await asyncio.sleep(sleep_secs)
 

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
 from database import db, get_active_competition
 from dependencies import get_current_user
+from match_state import has_started
 from models import QuinielaSubmit
 
 logger = logging.getLogger(__name__)
@@ -65,8 +66,8 @@ async def submit_quiniela(
         away_name = team_names.get(match["away_team_id"], "Visitante")
         label = f"{home_name} vs {away_name}"
 
-        if match.get("status") in ["live", "finished"]:
-            when = "ya está en vivo" if match["status"] == "live" else "ya finalizó"
+        if has_started(match):
+            when = {"live": "ya está en vivo", "finished": "ya finalizó"}.get(match.get("status"), "ya comenzó")
             rejected.append({
                 "match_id": match_id_str, "match": label,
                 "reason": f"{label} {when} — no se puede guardar/cambiar el pick"

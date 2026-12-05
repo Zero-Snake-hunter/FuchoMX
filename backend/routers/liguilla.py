@@ -1,13 +1,17 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 
+import config
+from config import LEGACY_LIGUILLA_SEASON
 from database import db, get_active_competition
 from dependencies import get_admin_user, get_current_user, get_optional_user
-from models import BracketUpdateRequest
+from models import BracketUpdateRequest, LiguillaLoadPhaseRequest
 from routers.teams import compute_standings
+from seasons import list_active_jornadas, season_query
+from services.scores_service import _STATUS_MAP, _fetch_365scores, _normalize_name, _sanitize_score
 
 logger = logging.getLogger(__name__)
 
@@ -202,9 +206,10 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
     team_map = {t["name"]: t["_id"] for t in teams}
 
     # Cuartos
-    if not await db.jornadas.find_one({"type": "liguilla", "phase": "cuartos"}):
+    if not await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "cuartos"}, season_query(LEGACY_LIGUILLA_SEASON)]}):
         cuartos_id = (await db.jornadas.insert_one({
             "week_number": 18, "type": "liguilla", "phase": "cuartos",
+            "season": LEGACY_LIGUILLA_SEASON,
             "title": "Liguilla Clausura 2026 — Cuartos",
             "active_teams": ["Pumas UNAM", "Guadalajara", "Cruz Azul", "Pachuca",
                              "Toluca", "Atlas", "Tigres UANL", "Club América"],
@@ -224,9 +229,10 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
         created.append("cuartos")
 
     # Semis
-    if not await db.jornadas.find_one({"type": "liguilla", "phase": "semis"}):
+    if not await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "semis"}, season_query(LEGACY_LIGUILLA_SEASON)]}):
         semis_id = (await db.jornadas.insert_one({
             "week_number": 19, "type": "liguilla", "phase": "semis",
+            "season": LEGACY_LIGUILLA_SEASON,
             "title": "Liguilla Clausura 2026 — Semifinales",
             "active_teams": ["Pumas UNAM", "Guadalajara", "Cruz Azul", "Pachuca"],
             "start_date": datetime(2026, 5, 14), "end_date": datetime(2026, 5, 17, 23, 59),
@@ -246,9 +252,10 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
         created.append("semis")
 
     # Final
-    if not await db.jornadas.find_one({"type": "liguilla", "phase": "final"}):
+    if not await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]}):
         await db.jornadas.insert_one({
             "week_number": 20, "type": "liguilla", "phase": "final",
+            "season": LEGACY_LIGUILLA_SEASON,
             "title": "Liguilla Clausura 2026 — Final",
             "active_teams": ["Cruz Azul"],
             "start_date": datetime(2026, 5, 22), "end_date": datetime(2026, 5, 25, 23, 59),
@@ -263,13 +270,278 @@ async def create_liguilla_jornadas(current_user: dict = Depends(get_admin_user))
     }
 
 
+# ── Carga de una fase de liguilla desde 365Scores ─────────────────────────────
+LIGUILLA_PHASE_WEEK = {"cuartos": 18, "semis": 19, "final": 20}
+LIGUILLA_PHASE_TITLE = {"cuartos": "Cuartos de final", "semis": "Semifinales", "final": "Final"}
+LIGUILLA_LEG = {1: "ida", 2: "vuelta"}
+MATCH_PLAN_FIELDS = ("start_at", "leg", "home_team_id", "away_team_id")
+# Estados que ya no admiten picks (ver routers/quiniela.py).
+CLOSED_STATUSES = ("live", "finished")
+
+
+def _utc_naive(value: str) -> datetime:
+    """ISO de 365Scores -> datetime UTC sin tzinfo."""
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _iso(dt):
+    return dt.isoformat() if isinstance(dt, datetime) else dt
+
+
+def _kickoff_now() -> datetime:
+    """Hora UTC contra la que se decide si un partido ya debió empezar."""
+    return datetime.utcnow()
+
+
+def _result_fields(game: dict) -> dict:
+    """Estado y marcador de un partido ya empezado; no pisa un marcador con vacío."""
+    fields = {"status": game["status"]}
+    fields.update({k: game[k] for k in ("home_score", "away_score") if game[k] is not None})
+    return fields
+
+
+@router.post("/admin/liguilla/load-phase")
+async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict = Depends(get_admin_user)):
+    """Crea o actualiza la jornada y los partidos de una fase de liguilla de la
+    temporada en curso a partir de 365Scores. Con dry_run solo devuelve el plan."""
+    season, phase = body.season, body.phase
+    if season == LEGACY_LIGUILLA_SEASON:
+        raise HTTPException(status_code=400, detail=f"La temporada {season} se gestiona con sus endpoints propios")
+    if season != config.CURRENT_SEASON:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Solo se puede cargar la liguilla de la temporada en curso ({config.CURRENT_SEASON})",
+        )
+
+    games = await _fetch_365scores(
+        datetime.combine(body.desde, datetime.min.time()),
+        datetime.combine(body.hasta, datetime.min.time()),
+    )
+    games = [g for g in games if g.get("stageNum") == body.stage_num]
+    if not games:
+        raise HTTPException(
+            status_code=404,
+            detail=(f"No se obtuvieron partidos de 365Scores para stageNum {body.stage_num} en el rango "
+                    f"(sin datos o error de consulta)"),
+        )
+
+    # Equipos de la temporada en curso, por nombre exacto.
+    teams = await db.teams.find({"competition": "liga_mx"}).to_list(100)
+    team_ids = {t["name"]: t["_id"] for t in teams if t.get("name")}
+
+    unmatched, seen_unmatched, invalid = [], set(), []
+    planned_games = []
+    for g in games:
+        if g.get("id") is None:
+            invalid.append({"id": None, "reason": "sin id"})
+            continue
+        try:
+            start_at = _utc_naive(g["startTime"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            invalid.append({"id": g.get("id"), "reason": "startTime ausente o inválido"})
+            continue
+        sides = {}
+        for side in ("homeCompetitor", "awayCompetitor"):
+            raw = (g.get(side) or {}).get("name") or ""
+            norm = _normalize_name(raw)
+            if norm not in team_ids and raw not in seen_unmatched:
+                seen_unmatched.add(raw)
+                unmatched.append({"name_365": raw, "normalized": norm})
+            sides[side] = norm
+        status = _STATUS_MAP.get(g.get("statusGroup", 1), "scheduled")
+        scores = {}
+        for key, side in (("home_score", "homeCompetitor"), ("away_score", "awayCompetitor")):
+            scores[key] = _sanitize_score((g.get(side) or {}).get("score")) if status in CLOSED_STATUSES else None
+        if status == "finished" and None in scores.values():
+            invalid.append({"id": g["id"], "reason": "terminado sin marcador"})
+        planned_games.append({
+            "status": status, **scores,
+            "ext_id_365": g["id"],
+            "home": sides["homeCompetitor"],
+            "away": sides["awayCompetitor"],
+            "home_team_id": team_ids.get(sides["homeCompetitor"]),
+            "away_team_id": team_ids.get(sides["awayCompetitor"]),
+            "start_at": start_at,
+            "leg": LIGUILLA_LEG.get(g.get("legNum")),
+        })
+
+    # Jornada
+    week_number = LIGUILLA_PHASE_WEEK[phase]
+    existing = await db.jornadas.find_one(
+        {"competition": "liga_mx", "type": "liguilla", "phase": phase, "season": season}
+    )
+    if existing and existing.get("processed") is True:
+        raise HTTPException(status_code=409, detail=f"La fase {phase} de {season} ya fue procesada")
+    jornada_id = existing["_id"] if existing else None
+    # Una fase que se carga ya empezada deja muy poco tiempo para jugarla: sin castigos.
+    if existing:
+        sin_castigos = existing.get("sin_castigos") is True
+    else:
+        sin_castigos = any(pg["status"] in CLOSED_STATUSES for pg in planned_games)
+    kickoffs = [pg["start_at"] for pg in planned_games]
+    start_date = min(kickoffs) if kickoffs else None
+    end_date = max(kickoffs) + timedelta(days=1) if kickoffs else None
+    title = f"Liguilla {season} — {LIGUILLA_PHASE_TITLE[phase]}"
+    active_teams = sorted({n for pg in planned_games for n in (pg["home"], pg["away"]) if n in team_ids})
+
+    # Partidos, identificados por ext_id_365
+    conflicts, match_plan = [], []
+    for pg in planned_games:
+        current = await db.matches.find_one({"ext_id_365": pg["ext_id_365"]})
+        if current and (jornada_id is None or current.get("jornada_id") != jornada_id):
+            action = "conflict"
+            conflicts.append({
+                "ext_id_365": pg["ext_id_365"],
+                "match_id": str(current["_id"]),
+                "jornada_id": str(current["jornada_id"]) if current.get("jornada_id") else None,
+            })
+        elif pg["home_team_id"] is None or pg["away_team_id"] is None:
+            action = "unmatched"
+        elif current:
+            fields = MATCH_PLAN_FIELDS
+            if pg["status"] in CLOSED_STATUSES:
+                fields += tuple(_result_fields(pg))
+            changed = current.get("status") != "finished" and any(
+                current.get(k) != pg[k] for k in fields
+            )
+            action = "update" if changed else "unchanged"
+        else:
+            action = "create"
+            if pg["status"] == "scheduled" and pg["start_at"] <= _kickoff_now():
+                invalid.append({"id": pg["ext_id_365"],
+                                "reason": "su hora ya pasó pero 365Scores no lo marca en vivo ni terminado"})
+        match_plan.append({**pg, "action": action, "_id": current["_id"] if current else None})
+
+    # Una fase nueva sin ningún partido abierto se cerraría sin que nadie pudiera jugarla.
+    if not existing and planned_games and all(pg["status"] in CLOSED_STATUSES for pg in planned_games):
+        invalid.append({"id": None, "reason": "todos los partidos de la fase ya empezaron o terminaron"})
+
+    # Cada llave (par de equipos) debe traer exactamente ida y vuelta.
+    ties = {}
+    for pg in planned_games:
+        if pg["home_team_id"] is not None and pg["away_team_id"] is not None:
+            pair = tuple(sorted((pg["home"], pg["away"])))
+            ties[pair] = ties.get(pair, 0) + 1
+    incomplete_ties = [{"teams": list(pair), "games": n} for pair, n in sorted(ties.items()) if n != 2]
+
+    # Partidos ya en la jornada que 365Scores no devolvió (solo informativo).
+    stale_matches = []
+    if existing:
+        fetched_ids = {pg["ext_id_365"] for pg in planned_games}
+        async for m in db.matches.find({"jornada_id": jornada_id}):
+            if m.get("ext_id_365") not in fetched_ids:
+                stale_matches.append({"id": str(m["_id"]), "ext_id_365": m.get("ext_id_365"),
+                                      "status": m.get("status")})
+
+    # Otras jornadas activas de la misma temporada. Bloquea la de una jornada sin
+    # procesar que ya empezó (forzable con force_deactivate) o que tiene partidos
+    # terminados (no forzable: hay que procesarla antes).
+    now = datetime.utcnow()
+    others = await list_active_jornadas(db, "liga_mx", season=season, limit=100)
+    deactivate = []
+    for j in others:
+        if j["_id"] == jornada_id:
+            continue
+        unprocessed = j.get("processed") is not True
+        started = isinstance(j.get("start_date"), datetime) and j["start_date"] <= now
+        has_finished = await db.matches.find_one({"jornada_id": j["_id"], "status": "finished"}) is not None
+        deactivate.append({"id": str(j["_id"]), "week_number": j.get("week_number"), "phase": j.get("phase"),
+                           "type": j.get("type"), "processed": j.get("processed"),
+                           "blocking": unprocessed and (started or has_finished),
+                           "forceable": not (unprocessed and has_finished)})
+    blocking = [d for d in deactivate if d["blocking"]]
+    not_forceable = [d for d in blocking if not d["forceable"]]
+
+    def _response(written: bool, jid):
+        return {
+            "dry_run": body.dry_run, "season": season, "phase": phase, "stage_num": body.stage_num,
+            "week_number": week_number,
+            "jornada": {
+                "action": "update" if existing else "create",
+                "id": str(jid) if jid else None,
+                "start_date": _iso(start_date), "end_date": _iso(end_date),
+                "title": title, "active_teams": active_teams, "sin_castigos": sin_castigos,
+            },
+            "matches": [
+                {"ext_id_365": m["ext_id_365"], "home": m["home"], "away": m["away"],
+                 "start_at": _iso(m["start_at"]), "leg": m["leg"], "status": m["status"],
+                 "home_score": m["home_score"], "away_score": m["away_score"], "action": m["action"]}
+                for m in match_plan
+            ],
+            "unmatched": unmatched, "conflicts": conflicts, "invalid": invalid,
+            "incomplete_ties": incomplete_ties, "stale_matches": stale_matches, "deactivate": deactivate,
+            "written": written,
+        }
+
+    if body.dry_run:
+        return _response(False, jornada_id)
+    if unmatched or conflicts or invalid or incomplete_ties:
+        raise HTTPException(status_code=422, detail={
+            "message": "No se escribió nada: hay equipos sin coincidencia, partidos inválidos, "
+                       "llaves incompletas o partidos asignados a otra jornada",
+            "unmatched": unmatched, "conflicts": conflicts, "invalid": invalid,
+            "incomplete_ties": incomplete_ties,
+        })
+    if not_forceable:
+        raise HTTPException(status_code=409, detail={
+            "message": "No se escribió nada: hay jornadas activas sin procesar con partidos terminados; "
+                       "procésalas primero",
+            "blocking": not_forceable,
+        })
+    if blocking and not body.force_deactivate:
+        raise HTTPException(status_code=409, detail={
+            "message": "No se escribió nada: hay jornadas activas sin procesar que ya empezaron o tienen "
+                       "partidos terminados; usa force_deactivate para desactivarlas",
+            "blocking": blocking,
+        })
+
+    jornada_fields = {"start_date": start_date, "end_date": end_date, "title": title,
+                      "active_teams": active_teams, "is_active": True}
+    if existing:
+        await db.jornadas.update_one({"_id": jornada_id}, {"$set": jornada_fields})
+    else:
+        jornada_id = (await db.jornadas.insert_one({
+            **jornada_fields, "competition": "liga_mx", "season": season, "type": "liguilla",
+            "phase": phase, "week_number": week_number, "status": "upcoming",
+            "processed": False, "notified_reminder": False, "reminder_hours": 2, "created_at": now,
+            "sin_castigos": sin_castigos,
+        })).inserted_id
+
+    for m in match_plan:
+        fields = {k: m[k] for k in MATCH_PLAN_FIELDS}
+        closed = m["status"] in CLOSED_STATUSES
+        if m["action"] == "create":
+            doc = {
+                "jornada_id": jornada_id, **fields, "home_score": None, "away_score": None,
+                "status": "scheduled", "locked": False, "ext_id_365": m["ext_id_365"], "created_at": now,
+            }
+            if closed:
+                # Nunca estuvo abierto a picks: el cierre no lo castiga (scoring_penalties).
+                doc.update(_result_fields(m), closed_on_load=True)
+            await db.matches.insert_one(doc)
+        elif m["action"] == "update":
+            if closed:
+                fields.update(_result_fields(m))
+            await db.matches.update_one({"_id": m["_id"]}, {"$set": fields})
+
+    for d in deactivate:
+        await db.jornadas.update_one({"_id": ObjectId(d["id"])}, {"$set": {"is_active": False}})
+    await db.matches.update_many({"jornada_id": jornada_id}, {"$set": {"locked": False}})
+
+    logger.info("Liguilla %s %s cargada: jornada %s, %d partidos", season, phase, jornada_id, len(match_plan))
+    return _response(True, jornada_id)
+
+
 @router.post("/admin/activate-liguilla-final")
 async def activate_liguilla_final(
     finalist: str,
     current_user: dict = Depends(get_admin_user)
 ):
     await db.jornadas.update_one(
-        {"type": "liguilla", "phase": "semis"},
+        {"$and": [{"type": "liguilla", "phase": "semis"}, season_query(LEGACY_LIGUILLA_SEASON)]},
         {"$set": {"is_active": False, "status": "finished", "processed": True}}
     )
 
@@ -277,7 +549,7 @@ async def activate_liguilla_final(
     finalist_name = team_map.get(finalist, finalist)
 
     await db.jornadas.update_one(
-        {"type": "liguilla", "phase": "final"},
+        {"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]},
         {"$set": {
             "active_teams": ["Cruz Azul", finalist_name],
             "is_active": True, "status": "upcoming",
@@ -286,7 +558,7 @@ async def activate_liguilla_final(
     )
 
     teams = await db.teams.find({"name": {"$in": ["Cruz Azul", finalist_name]}}).to_list(2)
-    final_jornada = await db.jornadas.find_one({"type": "liguilla", "phase": "final"})
+    final_jornada = await db.jornadas.find_one({"$and": [{"type": "liguilla", "phase": "final"}, season_query(LEGACY_LIGUILLA_SEASON)]})
 
     if len(teams) == 2 and final_jornada:
         caz = next((t for t in teams if t["name"] == "Cruz Azul"), None)
