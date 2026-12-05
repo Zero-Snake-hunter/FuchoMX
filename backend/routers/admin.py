@@ -3,7 +3,7 @@ import logging
 
 _bg_tasks: set = set()
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from bson import ObjectId
@@ -15,7 +15,7 @@ from dependencies import get_admin_user
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
 from quiniela_points import recover_quiniela_points
-from models import UpdateScoreRequest, UpdateRostersRequest
+from models import UpdateKickoffRequest, UpdateScoreRequest, UpdateRostersRequest
 from services.liga_mx_stats_service import sync_match_stats_365, _normalize_player_name
 from real_liga_mx_data import CLAUSURA_2026_DATES
 from apertura_2026_data import APERTURA_2026_TEAMS
@@ -327,6 +327,35 @@ async def update_match_score(match_id: str, scores: UpdateScoreRequest,
     logger.info(f"Match {match_id} score updated: {scores.home_score}-{scores.away_score}")
     return {"message": "Resultado actualizado", "match_id": match_id,
             "score": f"{scores.home_score}-{scores.away_score}"}
+
+
+@router.put("/admin/match/{match_id}/kickoff")
+async def update_match_kickoff(match_id: str, body: UpdateKickoffRequest,
+                               current_user: dict = Depends(get_admin_user)):
+    """Corrige la hora guardada de un partido ya terminado de una jornada cerrada.
+    No recalcula puntos."""
+    try:
+        match_oid = ObjectId(match_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de partido inválido")
+    match = await db.matches.find_one({"_id": match_oid})
+    if not match:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Partido no encontrado")
+    jornada = await db.jornadas.find_one({"_id": match.get("jornada_id")})
+    if not jornada or jornada.get("is_active") or match.get("status") != "finished":
+        raise HTTPException(status_code=409, detail="Solo partidos terminados de jornadas cerradas")
+
+    start_at = body.start_at
+    if start_at.tzinfo is not None:
+        start_at = start_at.astimezone(timezone.utc).replace(tzinfo=None)
+    before = match.get("start_at")
+    if before and abs(start_at - before) > timedelta(days=3):
+        raise HTTPException(status_code=400, detail="La hora nueva se aleja más de 3 días de la guardada")
+
+    await db.matches.update_one({"_id": match_oid}, {"$set": {"start_at": start_at}})
+    logger.info(f"Match {match_id} kickoff: {before} -> {start_at}")
+    return {"match_id": match_id, "before": before.isoformat() if before else None,
+            "after": start_at.isoformat()}
 
 
 @router.post("/admin/jornada/{jornada_id}/calculate-points")

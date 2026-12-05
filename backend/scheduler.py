@@ -11,6 +11,7 @@ from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
 from liguilla_auto import run_liguilla_automation
 from match_state import awaiting_result
+from mx_time import games_of_mx_today
 from seasons import is_superseded, jornada_season, last_finished_week, season_query, select_active_jornada
 from services.push_service import notify_jornada_open, notify_jornada_reminder
 from services.scores_service import (
@@ -337,8 +338,6 @@ async def _auto_update_scores():
     while True:
         try:
             now = datetime.utcnow()
-            today_start = now.replace(hour=0,  minute=0,  second=0,  microsecond=0)
-            today_end   = now.replace(hour=23, minute=59, second=59, microsecond=0)
             active_competition = await get_active_competition()
 
             # ── Recordatorio de picks (se evalúa en cada ciclo) ───────────────────
@@ -371,7 +370,7 @@ async def _auto_update_scores():
                 logger.error(f"❌ Error en la liguilla automática: {exc}")
             # ──────────────────────────────────────────────────────────────────────
 
-            games = await _fetch_365scores(today_start, today_end)
+            games = await games_of_mx_today(_fetch_365scores, now)
 
             if not games:
                 logger.debug("📅 Sin partidos hoy. Próxima revisión en 10 min.")
@@ -390,8 +389,8 @@ async def _auto_update_scores():
             # ── World Cup auto-processing ──────────────────────────────────────
             try:
                 if active_competition == "world_cup_2026":
-                    wc_games = await _fetch_365scores(
-                        today_start, today_end, competition_id=5930
+                    wc_games = await games_of_mx_today(
+                        _fetch_365scores, now, competition_id=5930
                     )
                     ended_wc = [
                         g for g in wc_games

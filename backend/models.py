@@ -90,6 +90,10 @@ class UpdateScoreRequest(BaseModel):
     away_score: int
 
 
+class UpdateKickoffRequest(BaseModel):
+    start_at: datetime
+
+
 class WCMatchStatsRequest(BaseModel):
     game_id: int
     match_id: str
