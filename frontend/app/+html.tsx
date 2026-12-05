@@ -29,7 +29,10 @@ const SCHEMA_ORG = JSON.stringify({
 
 const GLOBAL_CSS = `
   *, *::before, *::after { box-sizing: border-box; }
-  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
+  html {
+    -moz-osx-font-smoothing: grayscale;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
   :root { scroll-behavior: smooth; }
 `;
 

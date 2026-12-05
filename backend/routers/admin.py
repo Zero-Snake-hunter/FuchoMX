@@ -15,7 +15,7 @@ from dependencies import get_admin_user
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
 from quiniela_points import recover_quiniela_points
-from models import UpdateKickoffRequest, UpdatePlayerNumberRequest, UpdateScoreRequest, UpdateRostersRequest
+from models import UpdateKickoffRequest, UpdatePlayerNumberRequest, UpdateVisibilityRequest, UpdateScoreRequest, UpdateRostersRequest
 from services.liga_mx_stats_service import sync_match_stats_365, _normalize_player_name
 from real_liga_mx_data import CLAUSURA_2026_DATES
 from apertura_2026_data import APERTURA_2026_TEAMS
@@ -268,7 +268,8 @@ async def list_all_jornadas(current_user: dict = Depends(get_admin_user)):
             "start_date": j["start_date"].isoformat() if j.get("start_date") else None,
             "end_date":   j["end_date"].isoformat()   if j.get("end_date")   else None,
             "status":     j.get("status", "unknown"),
-            "is_active":  j.get("is_active", False)
+            "is_active":  j.get("is_active", False),
+            "hidden":     j.get("hidden", False)
         }
         for j in jornadas
     ]
@@ -309,6 +310,30 @@ async def list_jornada_matches(jornada_id: str, current_user: dict = Depends(get
         "matches":     result,
         "total":       len(result),
     }
+
+
+@router.put("/admin/jornada/{jornada_id}/visibility")
+async def update_jornada_visibility(jornada_id: str, body: UpdateVisibilityRequest,
+                                    current_user: dict = Depends(get_admin_user)):
+    """Oculta (o vuelve a mostrar) una jornada en las listas de usuarios. No borra nada."""
+    try:
+        jornada_oid = ObjectId(jornada_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de jornada inválido")
+    jornada = await db.jornadas.find_one({"_id": jornada_oid})
+    if not jornada:
+        raise HTTPException(status_code=404, detail="Jornada no encontrada")
+    if body.hidden:
+        if jornada.get("is_active"):
+            raise HTTPException(status_code=409, detail="No se puede ocultar una jornada activa")
+        if await db.points_log.find_one({"jornada_id": jornada_oid}):
+            raise HTTPException(status_code=409, detail="La jornada tiene puntos registrados: no se oculta")
+
+    await db.jornadas.update_one({"_id": jornada_oid}, {"$set": {"hidden": body.hidden}})
+    logger.info(f"Jornada {jornada_id} hidden: {jornada.get('hidden', False)} -> {body.hidden}")
+    return {"jornada_id": jornada_id, "week_number": jornada.get("week_number"),
+            "before": jornada.get("hidden", False), "after": body.hidden,
+            "picks": await db.quiniela_selections.count_documents({"jornada_id": jornada_oid})}
 
 
 # ── Quiniela admin ────────────────────────────────────────────────────────────

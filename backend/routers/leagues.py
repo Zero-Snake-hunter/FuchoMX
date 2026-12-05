@@ -66,15 +66,20 @@ async def _compute_quiniela_ranking_points(user_ids: list) -> dict:
     """
     competition = await get_active_competition()
     jornadas = await db.jornadas.find(
-        {"competition": competition, "type": {"$ne": "liguilla"}}
+        {"competition": competition, "type": {"$ne": "liguilla"}, "hidden": {"$ne": True}}
     ).sort("week_number", 1).to_list(100)
 
     week_by_jornada_id = {j["_id"]: j.get("week_number") for j in jornadas}
 
     current = next((j for j in jornadas if j.get("is_active")), None)
-    if not current and jornadas:
-        current = jornadas[-1]
-    previous_week = (current.get("week_number") - 1) if current else None
+    if current:
+        previous_week = current.get("week_number") - 1
+    elif jornadas:
+        # Sin jornada regular activa: la anterior es la última si ya terminó.
+        last = jornadas[-1]
+        previous_week = last.get("week_number") - (0 if last.get("status") == "finished" else 1)
+    else:
+        previous_week = None
 
     result = {uid: {"total_points": 0, "jornada_anterior_points": 0, "aciertos": 0} for uid in user_ids}
     if not week_by_jornada_id:
