@@ -8,6 +8,7 @@ import config
 from config import LEGACY_LIGUILLA_SEASON
 from database import db, get_active_competition
 from dependencies import get_admin_user, get_current_user, get_optional_user
+from liguilla_bracket import build_rounds, has_started, season_matches
 from models import BracketUpdateRequest, LiguillaLoadPhaseRequest
 from routers.teams import compute_standings
 from seasons import list_active_jornadas, season_query
@@ -40,94 +41,94 @@ LIGUILLA_SEMIS_MATCHES = [
 
 # ── User-facing bracket ───────────────────────────────────────────────────────
 
+def _prediction_filter(user_id, season: str) -> dict:
+    """Predicción de un usuario en una temporada. Las guardadas antes de registrar
+    la temporada son de LEGACY_LIGUILLA_SEASON."""
+    value = {"$in": [season, None]} if season == LEGACY_LIGUILLA_SEASON else season
+    return {"user_id": user_id, "temporada": value}
+
+
+async def _bracket_teams(competition: str) -> dict:
+    standings = await compute_standings(competition)
+    return {
+        row["id"]: {k: row[k] for k in ("position", "id", "name", "short_name", "shield_url")}
+        for row in standings
+    }
+
+
+async def _season_liguilla(season: str, teams: dict) -> dict:
+    by_name = {t["name"]: ObjectId(t["id"]) for t in teams.values()}
+    return await season_matches(db, season, by_name)
+
+
 @router.get("/liguilla/bracket")
 async def get_liguilla_bracket(current_user: dict = Depends(get_optional_user)):
     competition = await get_active_competition()
+    season = config.CURRENT_SEASON
 
-    standings = await compute_standings(competition)
-    teams_data = [
-        {
-            "position":   row["position"],
-            "id":         row["id"],
-            "name":       row["name"],
-            "short_name": row["short_name"],
-            "shield_url": row["shield_url"],
-        }
-        for row in standings[:8]
-    ]
+    teams = await _bracket_teams(competition)
+    teams_data = sorted(teams.values(), key=lambda t: t["position"])[:8]
+    matches = await _season_liguilla(season, teams)
+    results = await db.liguilla_results.find_one({"temporada": season})
+    rounds = build_rounds(matches, teams, results.get("champion") if results else None)
+    started = has_started(matches, _kickoff_now())
 
     # Provisional hasta que J17 (última jornada de temporada regular) termine —
     # antes de eso, los 8 clasificados de nuestra propia tabla pueden cambiar.
-    j17 = await db.jornadas.find_one({
-        "competition": competition, "week_number": 17, "type": {"$ne": "liguilla"},
-    })
-    is_provisional = not (j17 and j17.get("status") == "finished")
+    j17 = await db.jornadas.find_one({"$and": [
+        {"competition": competition, "week_number": 17, "type": {"$ne": "liguilla"}},
+        season_query(season),
+    ]})
+    is_provisional = not (started or (j17 and j17.get("status") == "finished"))
 
     by_pos = {t["position"]: t for t in teams_data}
 
-    results = await db.liguilla_results.find_one({"temporada": "Clausura 2026"})
-    cuartos_winners    = results.get("cuartos_winners", []) if results else []
-    semis_left_winner  = results.get("semis_left_winner")   if results else None
-    semis_right_winner = results.get("semis_right_winner")  if results else None
-    champion           = results.get("champion")            if results else None
+    def winner_of(tie):
+        if not tie:
+            return None
+        return next((t for t in tie["teams"] if t["id"] == tie["winner_id"]), None)
 
-    if champion:
+    def short(team):
+        return team["short_name"] if team else None
+
+    cuartos_winners = [winner_of(tie) for tie in rounds["cuartos"]]
+    semis_winners = [winner_of(tie) for tie in rounds["semis"]]
+
+    if rounds["champion"]:
         bracket_status = "finalizado"
-    elif semis_left_winner or semis_right_winner:
-        bracket_status = "semifinales"
-    elif cuartos_winners:
+    elif rounds["final"]:
+        bracket_status = "final"
+    elif any(rounds["semis"]):
         bracket_status = "semifinales"
     else:
         bracket_status = "cuartos"
 
-    async def find_team_by_short(short_name):
-        if not short_name:
-            return None
-        t = await db.teams.find_one({"short_name": short_name})
-        if not t:
-            t = await db.teams.find_one({"name": {"$regex": short_name, "$options": "i"}})
-        if t:
-            return {
-                "id": str(t["_id"]), "name": t["name"],
-                "short_name": t.get("short_name", short_name),
-                "shield_url": t.get("shield_url", ""),
-            }
-        return {"id": "", "name": short_name, "short_name": short_name, "shield_url": ""}
-
-    semi_left_home  = await find_team_by_short(cuartos_winners[0]) if len(cuartos_winners) > 0 else None
-    semi_left_away  = await find_team_by_short(cuartos_winners[1]) if len(cuartos_winners) > 1 else None
-    semi_right_home = await find_team_by_short(cuartos_winners[2]) if len(cuartos_winners) > 2 else None
-    semi_right_away = await find_team_by_short(cuartos_winners[3]) if len(cuartos_winners) > 3 else None
-    finalist_left   = await find_team_by_short(semis_left_winner)  if semis_left_winner  else None
-    finalist_right  = await find_team_by_short(semis_right_winner) if semis_right_winner else None
-    champion_team   = await find_team_by_short(champion)           if champion           else None
-
+    # Cruces por sembrado, para capturar predicciones antes de que empiece la liguilla.
+    seeds = [(1, "left", 1, 8), (2, "left", 4, 5), (3, "right", 2, 7), (4, "right", 3, 6)]
     bracket = {
-        "temporada":      "Clausura 2026",
-        "status":         bracket_status,
-        "is_provisional": is_provisional,
-        "teams":          teams_data,
+        "temporada":        season,
+        "status":           bracket_status,
+        "is_provisional":   is_provisional,
+        "predictions_open": not started,
+        "teams":            teams_data,
+        "rounds":           rounds,
         "cuartos": [
-            {"match": 1, "side": "left",  "home": by_pos.get(1), "away": by_pos.get(8), "winner": cuartos_winners[0] if len(cuartos_winners) > 0 else None},
-            {"match": 2, "side": "left",  "home": by_pos.get(4), "away": by_pos.get(5), "winner": cuartos_winners[1] if len(cuartos_winners) > 1 else None},
-            {"match": 3, "side": "right", "home": by_pos.get(2), "away": by_pos.get(7), "winner": cuartos_winners[2] if len(cuartos_winners) > 2 else None},
-            {"match": 4, "side": "right", "home": by_pos.get(3), "away": by_pos.get(6), "winner": cuartos_winners[3] if len(cuartos_winners) > 3 else None},
+            {"match": n, "side": side, "home": by_pos.get(h), "away": by_pos.get(a),
+             "winner": short(cuartos_winners[n - 1])}
+            for n, side, h, a in seeds
         ],
         "semifinales": {
-            "left":  {"home": semi_left_home,  "away": semi_left_away,  "winner": semis_left_winner},
-            "right": {"home": semi_right_home, "away": semi_right_away, "winner": semis_right_winner},
+            side: {"home": cuartos_winners[i * 2], "away": cuartos_winners[i * 2 + 1],
+                   "winner": short(semis_winners[i])}
+            for i, side in enumerate(("left", "right"))
         },
-        "final": {
-            "home": finalist_left,
-            "away": finalist_right,
-            "champion": champion_team,
-        },
+        "final": {"home": semis_winners[0], "away": semis_winners[1], "champion": rounds["champion"]},
         "scoring": {"cuartos": 5, "semis": 10, "campeon": 25},
         "my_prediction": None,
     }
 
     if current_user:
-        pred = await db.bracket_predictions.find_one({"user_id": current_user["_id"]})
+        pred = await db.bracket_predictions.find_one(_prediction_filter(current_user["_id"], season))
         if pred:
             bracket["my_prediction"] = {
                 "cuartos_picks": pred.get("cuartos_picks", []),
@@ -143,10 +144,15 @@ async def submit_bracket_prediction(
     prediction: dict,
     current_user: dict = Depends(get_current_user),
 ):
+    season = config.CURRENT_SEASON
+    teams = await _bracket_teams(await get_active_competition())
+    if has_started(await _season_liguilla(season, teams), _kickoff_now()):
+        raise HTTPException(status_code=409, detail=f"La liguilla {season} ya empezó: no se admiten predicciones")
     await db.bracket_predictions.update_one(
-        {"user_id": current_user["_id"]},
+        _prediction_filter(current_user["_id"], season),
         {"$set": {
             "user_id":       current_user["_id"],
+            "temporada":     season,
             "cuartos_picks": prediction.get("cuartos_picks", []),
             "semis_picks":   prediction.get("semis_picks", []),
             "champion":      prediction.get("champion"),
@@ -159,10 +165,11 @@ async def submit_bracket_prediction(
 
 @router.get("/liguilla/results")
 async def get_liguilla_results():
-    results = await db.liguilla_results.find_one({"temporada": "Clausura 2026"})
+    season = config.CURRENT_SEASON
+    results = await db.liguilla_results.find_one({"temporada": season})
     if not results:
         return {
-            "temporada": "Clausura 2026",
+            "temporada": season,
             "cuartos_winners": [],
             "semis_left_winner": None,
             "semis_right_winner": None,
@@ -179,6 +186,8 @@ async def update_bracket_results(
     data: BracketUpdateRequest,
     current_user: dict = Depends(get_admin_user)
 ):
+    """Captura manual para la temporada en curso. El cuadro solo usa `champion`
+    (final empatada en el global, definida en penales)."""
     update_doc: dict = {"updated_at": datetime.utcnow()}
     if data.cuartos_winners:
         update_doc["cuartos_winners"] = data.cuartos_winners
@@ -190,7 +199,7 @@ async def update_bracket_results(
         update_doc["champion"] = data.champion
 
     await db.liguilla_results.update_one(
-        {"temporada": "Clausura 2026"},
+        {"temporada": config.CURRENT_SEASON},
         {"$set": update_doc},
         upsert=True
     )

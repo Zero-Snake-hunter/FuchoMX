@@ -12,6 +12,7 @@ import * as Clipboard from 'expo-clipboard';
 import api from '../lib/api';
 import { SPONSORS } from '../config/sponsors';
 import TeamShield from '../../components/TeamShield';
+import CircularBracket from '../../components/CircularBracket';
 import { useToast } from '../context/ToastContext';
 
 type TeamInfo = {
@@ -210,13 +211,13 @@ export default function BracketScreen() {
         result: 'tmpfile',
       });
       const shareText =
-        `Mi bracket del Clausura 2026 🏆\nMi campeón: ${picks.champion.name}\n¿Quién ganará? Haz tu predicción en FuchoMX\n#FuchoMX #LigaMX #Clausura2026`;
+        `Mi bracket del ${bracketData?.temporada} 🏆\nMi campeón: ${picks.champion.name}\n¿Quién ganará? Haz tu predicción en FuchoMX\n#FuchoMX #LigaMX #${String(bracketData?.temporada).replace(/\s+/g, '')}`;
 
       const isAvailable = await Sharing.isAvailableAsync();
       if (isAvailable) {
         await Sharing.shareAsync(uri, {
           mimeType: 'image/png',
-          dialogTitle: 'Mi Bracket del Clausura 2026',
+          dialogTitle: `Mi Bracket del ${bracketData?.temporada}`,
           UTI: 'public.png',
         });
       } else {
@@ -242,6 +243,31 @@ export default function BracketScreen() {
   }
 
   const isProvisional = bracketData?.is_provisional;
+  const season: string = bracketData?.temporada ?? '';
+  const seasonTag = `#${season.replace(/\s+/g, '')}`;
+  // Con la liguilla empezada ya no se predice: se muestra el cuadro con resultados.
+  const showResults = bracketData?.predictions_open === false;
+
+  if (showResults) {
+    return (
+      <SafeAreaView style={s.container}>
+        <StatusBar barStyle="light-content" />
+        <View style={s.header}>
+          <TouchableOpacity onPress={() => router.back()} hitSlop={{ top:8,bottom:8,left:8,right:8 }}>
+            <Ionicons name="arrow-back" size={24} color="#FFF" />
+          </TouchableOpacity>
+          <View style={{ alignItems: 'center', flex: 1 }}>
+            <Text style={s.headerTitle}>🏆 LIGUILLA {season.toUpperCase()}</Text>
+            {SPONSORS.oro.torneo?.activo && (
+              <Text style={s.sponsorSub}>Presentada por {SPONSORS.oro.torneo.marca}</Text>
+            )}
+          </View>
+          <View style={{ width: 32 }} />
+        </View>
+        <CircularBracket rounds={bracketData.rounds} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={s.container}>
@@ -253,7 +279,7 @@ export default function BracketScreen() {
           <Ionicons name="arrow-back" size={24} color="#FFF" />
         </TouchableOpacity>
         <View style={{ alignItems: 'center', flex: 1 }}>
-          <Text style={s.headerTitle}>🏆 LIGUILLA CLAUSURA 2026</Text>
+          <Text style={s.headerTitle}>🏆 LIGUILLA {season.toUpperCase()}</Text>
           {SPONSORS.oro.torneo?.activo && (
             <Text style={s.sponsorSub}>Presentada por {SPONSORS.oro.torneo.marca}</Text>
           )}
@@ -453,7 +479,7 @@ export default function BracketScreen() {
           {/* Header */}
           <View style={sc.header}>
             <Text style={sc.headerEmoji}>🏆</Text>
-            <Text style={sc.headerTitle}>LIGUILLA CLAUSURA 2026</Text>
+            <Text style={sc.headerTitle}>LIGUILLA {season.toUpperCase()}</Text>
             <Text style={sc.headerSub}>FuchoMX</Text>
           </View>
 
@@ -511,7 +537,7 @@ export default function BracketScreen() {
           </View>
 
           {/* Footer */}
-          <Text style={sc.footer}>fucho.com.mx  •  #FuchoMX #LigaMX #Clausura2026</Text>
+          <Text style={sc.footer}>fucho.com.mx  •  #FuchoMX #LigaMX {seasonTag}</Text>
         </View>
       )}
     </SafeAreaView>
