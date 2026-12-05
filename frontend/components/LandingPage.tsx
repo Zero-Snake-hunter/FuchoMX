@@ -69,7 +69,7 @@ export default function LandingPage() {
 
       {/* ─── NAV ──────────────────────────────────────────────────────────── */}
       <View style={s.nav}>
-        <Image source={require('../../assets/images/FuchoMX.png')} style={s.navLogo} resizeMode="contain" />
+        <Image source={require('../assets/images/FuchoMX.png')} style={s.navLogo} resizeMode="contain" />
         <Text style={s.navBrand}>FUCHO MX</Text>
         <View style={{ flex: 1 }} />
         <Pressable
@@ -118,7 +118,7 @@ export default function LandingPage() {
             <View style={s.heroRight}>
               <View style={s.heroGlowWide} />
               <Image
-                source={require('../../assets/images/mockup-app.png')}
+                source={require('../assets/images/mockup-app.png')}
                 style={s.heroImgWide}
                 resizeMode="contain"
               />
@@ -132,7 +132,7 @@ export default function LandingPage() {
             <View style={s.heroMockupWrap}>
               <View style={s.heroGlow} />
               <Image
-                source={require('../../assets/images/mockup-app.png')}
+                source={require('../assets/images/mockup-app.png')}
                 style={s.heroImg}
                 resizeMode="contain"
               />
@@ -313,7 +313,7 @@ export default function LandingPage() {
 
       {/* ─── FOOTER ───────────────────────────────────────────────────────── */}
       <View style={s.footer}>
-        <Image source={require('../../assets/images/FuchoMX.png')} style={s.footerLogo} resizeMode="contain" />
+        <Image source={require('../assets/images/FuchoMX.png')} style={s.footerLogo} resizeMode="contain" />
         <Text style={s.footerBrand}>FUCHO MX</Text>
         <Text style={s.footerSub}>Tu fut, con tus cuates.</Text>
         <Pressable onPress={() => Linking.openURL('mailto:contacto@distrito.digital')}>

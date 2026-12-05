@@ -20,7 +20,7 @@ import api from '../lib/api';
 import MatchCard from '../../components/MatchCard';
 import CountdownTimer from '../../components/CountdownTimer';
 import TeamShield from '../../components/TeamShield';
-import ShareResultCard, { ShareResultData } from '../components/ShareResultCard';
+import ShareResultCard, { ShareResultData } from '../../components/ShareResultCard';
 
 
 interface Match {

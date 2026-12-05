@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import ViewShot from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
-import { useToast } from '../context/ToastContext';
+import { useToast } from '../app/context/ToastContext';
 
 // ─── Tipos ────────────────────────────────────────────────
 export interface ShareResultData {

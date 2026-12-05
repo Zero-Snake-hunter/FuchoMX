@@ -264,6 +264,20 @@ export default function ProfileScreen() {
 }
 
 const styles = StyleSheet.create({
+  sponsorBadge: {
+    marginTop: 12, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999,
+    borderWidth: 1, borderColor: '#333333', backgroundColor: '#111111',
+  },
+  sponsorBadgeText: { color: '#BBBBBB', fontSize: 12, textAlign: 'center' },
+  sponsorBadgeMarca: { color: '#FFFFFF', fontWeight: '700' },
+  aliadosSection: { marginTop: 24, paddingHorizontal: 16 },
+  aliadosTitle: { color: '#BBBBBB', fontSize: 12, fontWeight: '700', letterSpacing: 1, marginBottom: 8 },
+  aliadoRow: {
+    flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingVertical: 8,
+    borderBottomWidth: 1, borderBottomColor: '#222222',
+  },
+  aliadoNombre: { color: '#FFFFFF', fontSize: 14 },
+  aliadoUrl: { color: '#999999', fontSize: 12, flexShrink: 1 },
   container: {
     flex: 1,
     backgroundColor: '#000000',

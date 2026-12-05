@@ -25,7 +25,7 @@ digital en Aguascalientes, México. Trabajo con múltiples proyectos simultáneo
 App de Fantasy y Quiniela de Liga MX. 100% social, sin apuestas ni dinero.
 - **Repo:** `Zero-Snake-hunter/FuchoMX`
 - **Stack:** React Native (frontend) + FastAPI (backend) + MongoDB
-- **Deploy:** Render (el repo tiene `railway.json`/`Procfile` viejos de cuando corría en Railway — ya no se usan)
+- **Deploy:** Render (backend) y Cloudflare Pages (frontend)
 - **Módulos principales:**
   - FuchoQuiniela — predicción de resultados por jornada
   - FuchoOnce — fantasy lineup semanal
