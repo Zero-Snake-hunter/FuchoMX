@@ -99,6 +99,10 @@ class WCMatchStatsRequest(BaseModel):
     match_id: str
 
 
+class UpdatePlayerNumberRequest(BaseModel):
+    number: int = Field(ge=1, le=999)
+
+
 class RosterPlayerIn(BaseModel):
     name: str
     position: str  # POR/DEF/MED/DEL

@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 
-from models import UpdateKickoffRequest
+from models import UpdateKickoffRequest, UpdatePlayerNumberRequest
 from mx_time import games_of_mx_today, mx_date, mx_midnight_utc
 from routers import admin
 
@@ -72,3 +72,12 @@ async def test_rechaza_cambios_de_hora_no_permitidos(db, active, status, value, 
         await admin.update_match_kickoff(str(mid), _body(value), current_user={})
     assert exc.value.status_code == code
     assert (await db.matches.find_one({"_id": mid}))["start_at"] == datetime(2026, 9, 13, 17)
+
+
+@pytest.mark.asyncio
+async def test_corrige_el_dorsal_sin_tocar_lo_demas(db):
+    pid = (await db.players.insert_one({"name": "X", "number": 16, "stats": {"goals": 3}})).inserted_id
+    res = await admin.update_player_number(str(pid), UpdatePlayerNumberRequest(number=19), current_user={})
+    assert (res["before"], res["after"]) == (16, 19)
+    player = await db.players.find_one({"_id": pid})
+    assert player["number"] == 19 and player["stats"] == {"goals": 3}

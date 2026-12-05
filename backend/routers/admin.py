@@ -15,7 +15,7 @@ from dependencies import get_admin_user
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada
 from quiniela_points import recover_quiniela_points
-from models import UpdateKickoffRequest, UpdateScoreRequest, UpdateRostersRequest
+from models import UpdateKickoffRequest, UpdatePlayerNumberRequest, UpdateScoreRequest, UpdateRostersRequest
 from services.liga_mx_stats_service import sync_match_stats_365, _normalize_player_name
 from real_liga_mx_data import CLAUSURA_2026_DATES
 from apertura_2026_data import APERTURA_2026_TEAMS
@@ -454,6 +454,23 @@ async def sync_players_from_api_football(current_user: dict = Depends(get_admin_
             logger.error(f"❌ Error sincronizando {team_name}: {e}")
 
     return {"message": "Sincronización completada", "players_updated": total_updated, "errors": errors}
+
+
+@router.put("/admin/player/{player_id}/number")
+async def update_player_number(player_id: str, body: UpdatePlayerNumberRequest,
+                               current_user: dict = Depends(get_admin_user)):
+    """Corrige el dorsal de un jugador sin tocar su _id ni sus stats."""
+    try:
+        player_oid = ObjectId(player_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de jugador inválido")
+    player = await db.players.find_one({"_id": player_oid})
+    if not player:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Jugador no encontrado")
+    await db.players.update_one({"_id": player_oid}, {"$set": {"number": body.number}})
+    logger.info(f"Player {player_id} number: {player.get('number')} -> {body.number}")
+    return {"player_id": player_id, "name": player.get("name"),
+            "before": player.get("number"), "after": body.number}
 
 
 @router.post("/admin/update-rosters-from-espn")
