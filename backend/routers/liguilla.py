@@ -11,7 +11,7 @@ from dependencies import get_admin_user, get_current_user, get_optional_user
 from models import BracketUpdateRequest, LiguillaLoadPhaseRequest
 from routers.teams import compute_standings
 from seasons import list_active_jornadas, season_query
-from services.scores_service import _fetch_365scores, _normalize_name
+from services.scores_service import _STATUS_MAP, _fetch_365scores, _normalize_name, _sanitize_score
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +275,8 @@ LIGUILLA_PHASE_WEEK = {"cuartos": 18, "semis": 19, "final": 20}
 LIGUILLA_PHASE_TITLE = {"cuartos": "Cuartos de final", "semis": "Semifinales", "final": "Final"}
 LIGUILLA_LEG = {1: "ida", 2: "vuelta"}
 MATCH_PLAN_FIELDS = ("start_at", "leg", "home_team_id", "away_team_id")
+# Estados que ya no admiten picks (ver routers/quiniela.py).
+CLOSED_STATUSES = ("live", "finished")
 
 
 def _utc_naive(value: str) -> datetime:
@@ -287,6 +289,18 @@ def _utc_naive(value: str) -> datetime:
 
 def _iso(dt):
     return dt.isoformat() if isinstance(dt, datetime) else dt
+
+
+def _kickoff_now() -> datetime:
+    """Hora UTC contra la que se decide si un partido ya debió empezar."""
+    return datetime.utcnow()
+
+
+def _result_fields(game: dict) -> dict:
+    """Estado y marcador de un partido ya empezado; no pisa un marcador con vacío."""
+    fields = {"status": game["status"]}
+    fields.update({k: game[k] for k in ("home_score", "away_score") if game[k] is not None})
+    return fields
 
 
 @router.post("/admin/liguilla/load-phase")
@@ -337,7 +351,14 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
                 seen_unmatched.add(raw)
                 unmatched.append({"name_365": raw, "normalized": norm})
             sides[side] = norm
+        status = _STATUS_MAP.get(g.get("statusGroup", 1), "scheduled")
+        scores = {}
+        for key, side in (("home_score", "homeCompetitor"), ("away_score", "awayCompetitor")):
+            scores[key] = _sanitize_score((g.get(side) or {}).get("score")) if status in CLOSED_STATUSES else None
+        if status == "finished" and None in scores.values():
+            invalid.append({"id": g["id"], "reason": "terminado sin marcador"})
         planned_games.append({
+            "status": status, **scores,
             "ext_id_365": g["id"],
             "home": sides["homeCompetitor"],
             "away": sides["awayCompetitor"],
@@ -375,13 +396,23 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
         elif pg["home_team_id"] is None or pg["away_team_id"] is None:
             action = "unmatched"
         elif current:
+            fields = MATCH_PLAN_FIELDS
+            if pg["status"] in CLOSED_STATUSES:
+                fields += tuple(_result_fields(pg))
             changed = current.get("status") != "finished" and any(
-                current.get(k) != pg[k] for k in MATCH_PLAN_FIELDS
+                current.get(k) != pg[k] for k in fields
             )
             action = "update" if changed else "unchanged"
         else:
             action = "create"
+            if pg["status"] == "scheduled" and pg["start_at"] <= _kickoff_now():
+                invalid.append({"id": pg["ext_id_365"],
+                                "reason": "su hora ya pasó pero 365Scores no lo marca en vivo ni terminado"})
         match_plan.append({**pg, "action": action, "_id": current["_id"] if current else None})
+
+    # Una fase nueva sin ningún partido abierto se cerraría sin que nadie pudiera jugarla.
+    if not existing and planned_games and all(pg["status"] in CLOSED_STATUSES for pg in planned_games):
+        invalid.append({"id": None, "reason": "todos los partidos de la fase ya empezaron o terminaron"})
 
     # Cada llave (par de equipos) debe traer exactamente ida y vuelta.
     ties = {}
@@ -431,7 +462,8 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
             },
             "matches": [
                 {"ext_id_365": m["ext_id_365"], "home": m["home"], "away": m["away"],
-                 "start_at": _iso(m["start_at"]), "leg": m["leg"], "action": m["action"]}
+                 "start_at": _iso(m["start_at"]), "leg": m["leg"], "status": m["status"],
+                 "home_score": m["home_score"], "away_score": m["away_score"], "action": m["action"]}
                 for m in match_plan
             ],
             "unmatched": unmatched, "conflicts": conflicts, "invalid": invalid,
@@ -474,12 +506,19 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
 
     for m in match_plan:
         fields = {k: m[k] for k in MATCH_PLAN_FIELDS}
+        closed = m["status"] in CLOSED_STATUSES
         if m["action"] == "create":
-            await db.matches.insert_one({
+            doc = {
                 "jornada_id": jornada_id, **fields, "home_score": None, "away_score": None,
                 "status": "scheduled", "locked": False, "ext_id_365": m["ext_id_365"], "created_at": now,
-            })
+            }
+            if closed:
+                # Nunca estuvo abierto a picks: el cierre no lo castiga (scoring_penalties).
+                doc.update(_result_fields(m), closed_on_load=True)
+            await db.matches.insert_one(doc)
         elif m["action"] == "update":
+            if closed:
+                fields.update(_result_fields(m))
             await db.matches.update_one({"_id": m["_id"]}, {"$set": fields})
 
     for d in deactivate:

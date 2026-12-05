@@ -172,7 +172,8 @@ async def apply_jornada_close_adjustments(jornada: dict, matches: list) -> dict:
         }
 
     jornada_obj_id = jornada["_id"]
-    total_matches = len(matches)
+    # Los partidos que se cargaron ya empezados nunca admitieron picks.
+    total_matches = sum(1 for m in matches if not m.get("closed_on_load"))
     all_users = await db.users.find().to_list(100000)
 
     quiniela_penalized = await _apply_quiniela_penalty(jornada_obj_id, total_matches, all_users)

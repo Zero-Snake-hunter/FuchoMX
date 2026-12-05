@@ -35,6 +35,8 @@ def _games():
 def fdb(monkeypatch):
     fake = AsyncMongoMockClient()["fucho_test"]
     monkeypatch.setattr("routers.liguilla.db", fake)
+    # Reloj fijo antes de la ida, para que las pruebas no dependan de la fecha real.
+    monkeypatch.setattr(liguilla, "_kickoff_now", lambda: datetime(2026, 11, 30))
     return fake
 
 
@@ -369,3 +371,113 @@ async def test_llaves_completas_sin_incompletas(fdb, fetch):
     await _seed_teams(fdb)
     res = await liguilla.load_liguilla_phase(_req(dry_run=True), current_user=ADMIN)
     assert res["incomplete_ties"] == []
+
+
+def _with_result(games, index, group, home=2, away=1):
+    games[index]["statusGroup"] = group
+    games[index]["homeCompetitor"]["score"] = home
+    games[index]["awayCompetitor"]["score"] = away
+    return games
+
+
+def _after_ida(monkeypatch):
+    monkeypatch.setattr(liguilla, "_kickoff_now", lambda: datetime(2026, 12, 4))
+    games = _with_result(_games(), 0, 4, 2, 1)
+    return _with_result(games, 1, 4, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_ida_jugada_entra_cerrada_con_marcador(fdb, fetch, monkeypatch):
+    await _seed_teams(fdb)
+    fetch.return_value = _after_ida(monkeypatch)
+    res = await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    assert res["written"] is True
+    ida = await fdb.matches.find_one({"ext_id_365": 4903192})
+    assert (ida["status"], ida["home_score"], ida["away_score"], ida["closed_on_load"]) == ("finished", 2, 1, True)
+    vuelta = await fdb.matches.find_one({"ext_id_365": 4903194})
+    assert (vuelta["status"], vuelta["home_score"]) == ("scheduled", None)
+    assert "closed_on_load" not in vuelta
+
+
+@pytest.mark.asyncio
+async def test_en_vivo_entra_cerrado(fdb, fetch):
+    await _seed_teams(fdb)
+    fetch.return_value = _with_result(_games(), 0, 3, 1, 0)
+    await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    m = await fdb.matches.find_one({"ext_id_365": 4903192})
+    assert (m["status"], m["home_score"], m["closed_on_load"]) == ("live", 1, True)
+
+
+@pytest.mark.asyncio
+async def test_hora_pasada_sin_resultado_bloquea(fdb, fetch, monkeypatch):
+    await _seed_teams(fdb)
+    monkeypatch.setattr(liguilla, "_kickoff_now", lambda: datetime(2026, 12, 4))
+    res = await liguilla.load_liguilla_phase(_req(dry_run=True), current_user=ADMIN)
+    assert [i["id"] for i in res["invalid"]] == [4903192, 4903193]
+    with pytest.raises(HTTPException) as exc:
+        await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    assert exc.value.status_code == 422
+    assert await _counts(fdb) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_terminado_sin_marcador_bloquea(fdb, fetch):
+    await _seed_teams(fdb)
+    fetch.return_value = _with_result(_games(), 0, 4, -1, -1)
+    res = await liguilla.load_liguilla_phase(_req(dry_run=True), current_user=ADMIN)
+    assert [i["id"] for i in res["invalid"]] == [4903192]
+
+
+@pytest.mark.asyncio
+async def test_fase_nueva_ya_jugada_completa_bloquea(fdb, fetch):
+    await _seed_teams(fdb)
+    games = _games()
+    for i in range(4):
+        _with_result(games, i, 4)
+    fetch.return_value = games
+    with pytest.raises(HTTPException) as exc:
+        await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    assert exc.value.status_code == 422
+    assert await _counts(fdb) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_recarga_cierra_partido_ya_cargado(fdb, fetch, monkeypatch):
+    await _seed_teams(fdb)
+    await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    fetch.return_value = _after_ida(monkeypatch)
+    res = await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    assert {m["ext_id_365"]: m["action"] for m in res["matches"]}[4903192] == "update"
+    m = await fdb.matches.find_one({"ext_id_365": 4903192})
+    assert (m["status"], m["home_score"], m["away_score"]) == ("finished", 2, 1)
+    # Estuvo abierto a picks: sigue contando para el castigo.
+    assert "closed_on_load" not in m
+
+
+@pytest.mark.asyncio
+async def test_recarga_no_reabre_partido_en_vivo(fdb, fetch):
+    await _seed_teams(fdb)
+    await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    await fdb.matches.update_one({"ext_id_365": 4903192}, {"$set": {"status": "live"}})
+    games = _games()
+    games[0]["startTime"] = "2026-12-03T20:30:00+00:00"
+    fetch.return_value = games
+    await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    assert (await fdb.matches.find_one({"ext_id_365": 4903192}))["status"] == "live"
+
+
+@pytest.mark.asyncio
+async def test_cierre_no_castiga_partidos_cargados_ya_jugados(monkeypatch):
+    import scoring_penalties
+
+    fake = AsyncMongoMockClient()["fucho_test"]
+    monkeypatch.setattr(scoring_penalties, "db", fake)
+    user_id = (await fake.users.insert_one({"total_points": 0})).inserted_id
+    jornada = {"_id": "j", "competition": "liga_mx", "week_number": 19,
+               "start_date": datetime(2026, 1, 1)}
+    matches = [{"status": "finished", "closed_on_load": True},
+               {"status": "finished", "closed_on_load": True},
+               {"status": "finished"}, {"status": "finished"}]
+    await scoring_penalties.apply_jornada_close_adjustments(jornada, matches)
+    log = await fake.points_log.find_one({"user_id": user_id, "source": "QUINIELA_PENALIZACION"})
+    assert (log["points"], log["matches_sin_pick"]) == (-2, 2)
