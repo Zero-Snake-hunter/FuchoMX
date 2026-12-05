@@ -44,7 +44,9 @@ async def recover_quiniela_points(dry_run: bool = True) -> dict:
     """
     now = datetime.utcnow()
     jornadas = await db.jornadas.find({"$and": [
-        {"competition": "liga_mx", "status": "finished", "type": {"$ne": "liguilla"}},
+        # superseded: cerrada a propósito sin procesar, sus puntos no se abonan.
+        {"competition": "liga_mx", "status": "finished", "type": {"$ne": "liguilla"},
+         "superseded": {"$ne": True}},
         season_query(config.CURRENT_SEASON),
     ]}).sort("week_number", 1).to_list(100)
     report, totals = [], {}

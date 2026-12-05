@@ -9,8 +9,6 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import api from '../lib/api';
 
-const ADMIN_EMAIL = 'contacto@distrito.digital';
-
 interface Liga {
   id: string;
   nombre: string;
@@ -112,12 +110,25 @@ export default function AdminDashboard() {
     (data) => data.message || `${data.updated?.length ?? 0} equipo(s) actualizados`
   );
 
+  // El rol se pregunta al servidor: la sesión guardada puede no traerlo.
+  const [allowed, setAllowed] = useState(false);
+
   useEffect(() => {
-    if (user && user.email !== ADMIN_EMAIL) {
-      showToast('error', 'Sin acceso: esta sección es solo para administradores.');
-      router.replace('/(tabs)/home');
-    }
-  }, [user]);
+    if (!user) return;
+    api.get('/api/auth/me')
+      .then(({ data }) => {
+        if (data.is_admin) {
+          setAllowed(true);
+          return;
+        }
+        showToast('error', 'Sin acceso: esta sección es solo para administradores.');
+        router.replace('/(tabs)/home');
+      })
+      .catch(() => {
+        showToast('error', 'No se pudo verificar tu acceso.');
+        router.replace('/(tabs)/home');
+      });
+  }, [user?.id]);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -148,7 +159,7 @@ export default function AdminDashboard() {
     return c || '-';
   };
 
-  if (!user || user.email !== ADMIN_EMAIL) return null;
+  if (!user || !allowed) return null;
 
   return (
     <View style={s.root}>
