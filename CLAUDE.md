@@ -94,7 +94,7 @@ server.py → routers/* + scheduler (solo bootstrap)
 ### Árbol de Sefirot
 Bot de acompañamiento espiritual cristiano interdenominacional vía WhatsApp.
 - **Repo:** `Zero-Snake-hunter/-arbol-de-Sefirot` (contiene el prompt y la versión anterior)
-- **Cómo corre hoy (desde ~ago-2026):** WhatsApp por Baileys dentro de OpenClaw en Cortana (agente `sefirot`), con Claude Haiku. Ver `proyectos/sefirot/CLAUDE.md`.
+- **Cómo corre hoy (desde ~ago-2026):** WhatsApp, con Claude Haiku. Detalle en `CLAUDE.local.md`.
 - **Histórico (abr-may 2026):** Node.js + WhatsApp Cloud API de Meta en Railway. Se dejó por la verificación de Meta estancada. Revisar si el servicio de Railway sigue activo.
 - **Estado:** Jorge revisa la verificación de Meta para volver a la API oficial.
 
@@ -108,12 +108,6 @@ Agencia de marketing digital para PyMEs en Aguascalientes.
 
 ## 🖥️ Infraestructura
 
-### Cortana (servidor local)
-- **Acceso (IP de Tailscale y SSH):** en `CLAUDE.local.md`, que no se versiona
-- **WSL:** Ubuntu 24.04 en Windows 10
-- **OpenClaw:** puerto 18789 (bot de Telegram + WhatsApp)
-- **Drive montado:** `/mnt/g/Mi unidad/`
-
 ### Render
 - FuchoMX API (FastAPI)
 
@@ -121,22 +115,7 @@ Agencia de marketing digital para PyMEs en Aguascalientes.
 - Servicio anterior de Árbol de Sefirot (histórico; verificar si sigue corriendo)
 - n8n (pendiente instalar)
 
-### Google Drive estructura
-```
-/mnt/g/Mi unidad/Cortana_Documentos/
-├── Agents/          ← Skills de OpenClaw
-├── Excel/           ← Prospectos_DD.xlsx, Prospectos_FuchoMX.xlsx
-├── Templates/       ← Templates de correo
-├── Materiales_Envio/FuchoMX/  ← PDF + video demo
-└── Prospectos_DD/   ← Fichas de análisis
-```
-
----
-
 ## 🔧 Comandos frecuentes
-
-### Cortana via SSH
-Los comandos (conectar, recargar OpenClaw, copiar skills, ver logs) están en `CLAUDE.local.md`.
 
 ### FuchoMX
 ```bash
@@ -177,7 +156,7 @@ gh repo clone Zero-Snake-hunter/-arbol-de-Sefirot
 - API Keys en Render (FuchoMX) / Railway (Árbol de Sefirot) → variables de entorno del proyecto
 - Anthropic API Key → variable `ANTHROPIC_API_KEY`
 - GitHub token → `gh auth status` para verificar
-- Hostinger SMTP → `/home/jorge/send_email.py` en Cortana
+- Hostinger SMTP → ver `CLAUDE.local.md`
 
 ---
 
