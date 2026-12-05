@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, View } from 'react-native';
-import LandingPage from './components/LandingPage';
+import LandingPage from '../components/LandingPage';
 import { useAuth } from './context/AuthContext';
 
 export default function Index() {

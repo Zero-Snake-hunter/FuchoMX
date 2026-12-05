@@ -10,7 +10,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import api from '../lib/api';
 import { SPONSORS } from '../config/sponsors';
-import ShareResultCard, { ShareResultData } from '../components/ShareResultCard';
+import ShareResultCard, { ShareResultData } from '../../components/ShareResultCard';
 import { useToast } from '../context/ToastContext';
 
 const { width } = Dimensions.get('window');
