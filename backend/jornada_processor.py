@@ -6,6 +6,7 @@ from bson import ObjectId
 from achievements import check_and_award_achievements_after_jornada
 from database import db
 from fantasy_scoring import calculate_fantasy_points
+from match_state import all_settled
 from seasons import next_week_query
 from scoring_penalties import apply_jornada_close_adjustments
 from services.player_stats_service import get_player_stats as _svc_get_player_stats
@@ -23,7 +24,7 @@ async def _process_jornada_core(jornada_id: str) -> dict:
     3. Stats de jugadores (ESPN Summary)
     4. Puntos de Fantasy
     5. Logros y achievements
-    Marca la jornada como processed=True al finalizar.
+    Marca la jornada como processed=True solo si no le quedan partidos pendientes.
     """
     jornada_obj_id = ObjectId(jornada_id)
     jornada = await db.jornadas.find_one({"_id": jornada_obj_id})
@@ -52,6 +53,8 @@ async def _process_jornada_core(jornada_id: str) -> dict:
             {"jornada_id": jornada_obj_id, "status": "finished"}
         ).to_list(100)
 
+        matches_done = [m for m in matches_done
+                        if m.get("home_score") is not None and m.get("away_score") is not None]
         if matches_done:
             match_results_map = {}
             for m in matches_done:
@@ -78,20 +81,23 @@ async def _process_jornada_core(jornada_id: str) -> dict:
                     if s.get("match_id") in match_results_map
                     and s["selection"] == match_results_map[s["match_id"]]
                 )
-                if pts > 0:
-                    existing = await db.points_log.find_one({
-                        "user_id": uid, "jornada_id": jornada_obj_id, "source": "QUINIELA",
-                    })
-                    if not existing:
-                        await db.points_log.insert_one({
-                            "user_id": uid, "jornada_id": jornada_obj_id,
-                            "source": "QUINIELA", "points": pts,
-                            "created_at": datetime.utcnow(),
-                        })
-                        await db.users.update_one(
-                            {"_id": uid}, {"$inc": {"total_points": pts}}
-                        )
-                        quiniela_updated += 1
+                key = {"user_id": uid, "jornada_id": jornada_obj_id, "source": "QUINIELA"}
+                logged = await db.points_log.find(key).to_list(100)
+                # Solo se suma lo que falta: reprocesar no duplica y los partidos
+                # que terminan después sí cuentan. Nunca resta puntos ya dados.
+                missing = pts - sum(e.get("points", 0) for e in logged)
+                if missing <= 0:
+                    continue
+                if logged:
+                    await db.points_log.update_one(
+                        {"_id": logged[0]["_id"]}, {"$inc": {"points": missing}}
+                    )
+                else:
+                    await db.points_log.insert_one(
+                        {**key, "points": missing, "created_at": datetime.utcnow()}
+                    )
+                await db.users.update_one({"_id": uid}, {"$inc": {"total_points": missing}})
+                quiniela_updated += 1
     except Exception as exc:
         logger.error(f"  ❌ Quiniela points error: {exc}")
 
@@ -107,21 +113,25 @@ async def _process_jornada_core(jornada_id: str) -> dict:
     except Exception as exc:
         logger.error(f"  ❌ Fantasy points error: {exc}")
 
-    # Paso 5: Logros
-    achievements_awarded = 0
-    try:
-        user_ids = await db.users.distinct("_id", {})
-        for uid in user_ids:
-            awarded = await check_and_award_achievements_after_jornada(uid, jornada_id)
-            achievements_awarded += len(awarded)
-    except Exception as exc:
-        logger.error(f"  ❌ Achievements error: {exc}")
+    # La jornada solo queda "procesada" cuando ya no tiene partidos pendientes; si
+    # se procesa antes, el cierre la vuelve a correr y suma lo que falte.
+    complete = all_settled(await db.matches.find({"jornada_id": jornada_obj_id}).to_list(100))
 
-    # Marcar jornada como procesada
-    await db.jornadas.update_one(
-        {"_id": jornada_obj_id},
-        {"$set": {"processed": True, "processed_at": datetime.utcnow()}},
-    )
+    # Paso 5: Logros (llevan rachas: solo una vez, con la jornada completa)
+    achievements_awarded = 0
+    if complete:
+        try:
+            user_ids = await db.users.distinct("_id", {})
+            for uid in user_ids:
+                awarded = await check_and_award_achievements_after_jornada(uid, jornada_id)
+                achievements_awarded += len(awarded)
+        except Exception as exc:
+            logger.error(f"  ❌ Achievements error: {exc}")
+
+        await db.jornadas.update_one(
+            {"_id": jornada_obj_id},
+            {"$set": {"processed": True, "processed_at": datetime.utcnow()}},
+        )
 
     summary = {
         "jornada_id":           jornada_id,
@@ -133,6 +143,7 @@ async def _process_jornada_core(jornada_id: str) -> dict:
         "fantasy_updated":      fantasy_updated,
         "achievements_awarded": achievements_awarded,
         "jornada_close":        close_result,
+        "complete":             complete,
         "processed_at":         datetime.utcnow().isoformat(),
     }
     logger.info(f"✅ Jornada {jornada.get('week_number')} procesada: {summary}")

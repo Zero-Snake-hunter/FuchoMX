@@ -188,7 +188,8 @@ async def _run_one_loop(scheduler, monkeypatch, db):
     monkeypatch.setattr(scheduler, "db", db)
     monkeypatch.setattr(scheduler, "get_active_competition", AsyncMock(return_value="liga_mx"))
     monkeypatch.setattr(scheduler, "_check_reminder", AsyncMock())
-    monkeypatch.setattr(scheduler, "_auto_close_and_advance_jornada", AsyncMock())
+    monkeypatch.setattr("jornada_processor.db", db)
+    monkeypatch.setattr(scheduler, "notify_jornada_open", AsyncMock())
     monkeypatch.setattr(scheduler, "_fetch_365scores", AsyncMock(return_value=[{"statusGroup": finished}]))
     monkeypatch.setattr(scheduler, "_svc_get_match_results", AsyncMock(return_value={}))
     monkeypatch.setattr(scheduler.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError))
@@ -199,7 +200,7 @@ async def _run_one_loop(scheduler, monkeypatch, db):
 async def test_scheduler_fin_de_dia_no_procesa_reemplazada(db, monkeypatch):
     import scheduler
     proc, liguilla = AsyncMock(return_value={}), AsyncMock()
-    monkeypatch.setattr(scheduler, "_process_jornada_core", proc)
+    monkeypatch.setattr("jornada_processor._process_jornada_core", proc)
     monkeypatch.setattr(scheduler, "_process_liguilla_phase", liguilla)
     await _stale_setup(db)
     j10 = await db.jornadas.find_one({"name": "reg10"})
@@ -215,7 +216,7 @@ async def test_scheduler_fin_de_dia_no_procesa_reemplazada(db, monkeypatch):
 async def test_scheduler_fin_de_dia_control_procesa_vigente(db, monkeypatch):
     import scheduler
     proc = AsyncMock(return_value={})
-    monkeypatch.setattr(scheduler, "_process_jornada_core", proc)
+    monkeypatch.setattr("jornada_processor._process_jornada_core", proc)
     monkeypatch.setattr(scheduler, "_process_liguilla_phase", AsyncMock())
     await db.jornadas.insert_one(J("reg17", 17, -2, 3, is_active=True, status="in_progress"))
     j = await db.jornadas.find_one({"name": "reg17"})

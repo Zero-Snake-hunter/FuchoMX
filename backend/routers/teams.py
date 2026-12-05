@@ -8,6 +8,7 @@ import config
 from database import db, get_active_competition
 from dependencies import get_current_user
 from jornada_processor import _process_jornada_core
+from match_state import SETTLED_STATUSES
 from seasons import is_superseded, last_finished_week, list_active_jornadas, next_week_query, season_query
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,10 @@ async def get_standings():
     return {"competition": competition, "standings": standings}
 
 
+# Margen tras end_date durante el que una jornada con partidos pendientes no se cierra.
+PENDING_GRACE = timedelta(days=3)
+
+
 @router.get("/jornadas/current")
 async def get_current_jornada():
     now = datetime.utcnow()
@@ -154,6 +159,13 @@ async def get_current_jornada():
             else:
                 fresh = await db.jornadas.find_one({"_id": jornada["_id"]})
                 jornada = fresh if fresh and fresh.get("is_active") else None
+    elif (jornada and jornada.get("end_date") and jornada["end_date"] < now
+          and now - jornada["end_date"] < PENDING_GRACE
+          and await db.matches.find_one(
+              {"jornada_id": jornada["_id"], "status": {"$nin": list(SETTLED_STATUSES)}})):
+        # El último partido suele acabar después de end_date (noche en México =
+        # día siguiente en UTC): no se cierra con partidos pendientes.
+        logger.info(f"Jornada {jornada.get('week_number')} vencida con partidos pendientes; se mantiene.")
     elif jornada and jornada.get("end_date") and jornada["end_date"] < now:
         logger.info(f"Jornada {jornada['week_number']} expirada. Transitando...")
         if not jornada.get("processed", False):

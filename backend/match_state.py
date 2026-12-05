@@ -2,6 +2,22 @@
 from datetime import datetime
 
 CLOSED_STATUSES = ("live", "finished")
+# Estados con los que un partido ya no detiene el cierre de su jornada.
+SETTLED_STATUSES = ("finished", "cancelled", "postponed")
+
+
+def all_settled(matches: list) -> bool:
+    return all(m.get("status") in SETTLED_STATUSES for m in matches)
+
+
+def awaiting_result(match: dict, now: datetime | None = None) -> bool:
+    """Ya debió empezar y todavía no tiene resultado final: hay que consultarlo."""
+    if match.get("status") in ("finished", "cancelled"):
+        return False
+    if match.get("status") == "live":
+        return True
+    start_at = match.get("start_at")
+    return isinstance(start_at, datetime) and start_at <= (now or datetime.utcnow())
 
 
 def has_started(match: dict, now: datetime | None = None) -> bool:
