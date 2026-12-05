@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 
 from database import db, get_active_competition
 from dependencies import get_admin_user, get_current_user
+from mx_time import mx_midnight_utc
 from seasons import select_active_jornada
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ async def get_my_stats(current_user: dict = Depends(get_current_user)):
 @router.get("/admin/stats")
 async def get_admin_stats(current_user: dict = Depends(get_admin_user)):
     now = datetime.utcnow()
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start = mx_midnight_utc(now)
     week_start = today_start - timedelta(days=7)
     month_start = today_start - timedelta(days=30)
 

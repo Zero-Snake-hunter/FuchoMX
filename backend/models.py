@@ -90,9 +90,17 @@ class UpdateScoreRequest(BaseModel):
     away_score: int
 
 
+class UpdateKickoffRequest(BaseModel):
+    start_at: datetime
+
+
 class WCMatchStatsRequest(BaseModel):
     game_id: int
     match_id: str
+
+
+class UpdatePlayerNumberRequest(BaseModel):
+    number: int = Field(ge=1, le=999)
 
 
 class RosterPlayerIn(BaseModel):
