@@ -133,3 +133,42 @@ async def test_procesos_simultaneos_no_duplican(monkeypatch):
     monkeypatch.setattr(jornada_processor, "_process_jornada_unlocked", slow)
     await asyncio.gather(jornada_processor._process_jornada_core("a"), jornada_processor._process_jornada_core("a"))
     assert overlaps == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_refresco_no_reactiva_una_fase_recien_cerrada(fdb, monkeypatch):
+    await _semis(fdb)
+    _feed(monkeypatch, _final())
+    await liguilla_auto.run_liguilla_automation("liga_mx", NOW)
+    real = liguilla.list_active_jornadas
+
+    async def cierra_en_medio(*args, **kwargs):
+        # El cierre termina después de que la carga leyó la fase y antes de que escriba.
+        await fdb.jornadas.update_one({"phase": "final"}, {"$set": {"processed": True, "is_active": False}})
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(liguilla, "list_active_jornadas", cierra_en_medio)
+    games = _final()
+    games[0]["startTime"] = "2026-12-11T01:00:00+00:00"
+    _feed(monkeypatch, games)
+    assert await liguilla_auto.run_liguilla_automation("liga_mx", NOW + timedelta(minutes=31)) is None
+    assert (await fdb.jornadas.find_one({"phase": "final"}))["is_active"] is False
+    assert (await fdb.matches.find_one({"ext_id_365": 1}))["start_at"] == datetime(2026, 12, 11, 3)
+
+
+@pytest.mark.asyncio
+async def test_recuperar_puntos_ignora_jornadas_reemplazadas(fdb):
+    start = datetime(2026, 8, 1)
+    jid = (await fdb.jornadas.insert_one({
+        "competition": "liga_mx", "week_number": 8, "status": "finished", "superseded": True,
+        "start_date": start, "end_date": start + timedelta(days=3)})).inserted_id
+    match_id = (await fdb.matches.insert_one({
+        "jornada_id": jid, "status": "finished", "home_score": 1, "away_score": 0,
+        "start_at": start + timedelta(hours=1)})).inserted_id
+    user = (await fdb.users.insert_one({"total_points": 0, "display_name": "Ana"})).inserted_id
+    await fdb.quiniela_selections.insert_one({
+        "user_id": user, "jornada_id": jid, "match_id": match_id, "selection": "HOME",
+        "submitted_at": start - timedelta(days=1)})
+    result = await quiniela_points.recover_quiniela_points(dry_run=False)
+    assert result["totals"] == {} and result["jornadas"] == []
+    assert (await fdb.users.find_one({"_id": user}))["total_points"] == 0

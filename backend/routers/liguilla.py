@@ -501,7 +501,11 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
     jornada_fields = {"start_date": start_date, "end_date": end_date, "title": title,
                       "active_teams": active_teams, "is_active": True, "stage_num": body.stage_num}
     if existing:
-        await db.jornadas.update_one({"_id": jornada_id}, {"$set": jornada_fields})
+        # La fase pudo cerrarse mientras se consultaba el feed: no se reactiva.
+        updated = await db.jornadas.update_one(
+            {"_id": jornada_id, "processed": {"$ne": True}}, {"$set": jornada_fields})
+        if updated.matched_count == 0:
+            raise HTTPException(status_code=409, detail=f"La fase {phase} de {season} ya fue procesada")
     else:
         jornada_id = (await db.jornadas.insert_one({
             **jornada_fields, "competition": "liga_mx", "season": season, "type": "liguilla",
