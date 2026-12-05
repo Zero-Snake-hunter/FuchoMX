@@ -80,6 +80,7 @@ def next_week_query(jornada: dict, competition: str) -> dict:
         {"week_number": week + 1, "competition": competition},
         {"status": {"$ne": "finished"}},
         {"processed": {"$ne": True}},
+        {"hidden": {"$ne": True}},
         season_query(jornada_season(jornada)),
     ]}
 
@@ -89,7 +90,7 @@ async def last_finished_week(db, competition: str, season: str):
     last = await db.jornadas.find_one(
         {"$and": [
             {"competition": competition, "status": "finished", "week_number": {"$type": "number"},
-             "superseded": {"$ne": True}},
+             "superseded": {"$ne": True}, "hidden": {"$ne": True}},
             season_query(season),
         ]},
         sort=[("week_number", -1)],
@@ -116,7 +117,7 @@ async def is_superseded(db, jornada: dict, competition: str, now: datetime | Non
         return False
     newer = await db.jornadas.find_one({"$and": [
         {"competition": competition, "status": "finished", "processed": True,
-         "_id": {"$ne": jornada["_id"]}, "superseded": {"$ne": True},
+         "_id": {"$ne": jornada["_id"]}, "superseded": {"$ne": True}, "hidden": {"$ne": True},
          "start_date": {"$gt": start, "$lte": now}},
         season_query(jornada_season(jornada)),
     ]})

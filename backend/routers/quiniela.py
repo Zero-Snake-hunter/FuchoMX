@@ -154,7 +154,7 @@ async def list_quiniela_jornadas():
     """
     competition = await get_active_competition()
     jornadas = await db.jornadas.find(
-        {"competition": competition, "type": {"$ne": "liguilla"}}
+        {"competition": competition, "type": {"$ne": "liguilla"}, "hidden": {"$ne": True}}
     ).sort("week_number", 1).to_list(100)
 
     return {
