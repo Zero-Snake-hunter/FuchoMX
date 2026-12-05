@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from bson import ObjectId
 from mongomock_motor import AsyncMongoMockClient
 
 import routers.teams as teams
@@ -77,6 +78,14 @@ def real_db(monkeypatch):
     monkeypatch.setattr(teams, "get_active_competition", AsyncMock(return_value="liga_mx"))
     monkeypatch.setattr(teams, "_process_jornada_core", AsyncMock(return_value={}))
     monkeypatch.setattr(scheduler, "_svc_get_match_results", AsyncMock(return_value={"matches_updated": 0}))
+
+    async def core(jornada_id):
+        # Doble del núcleo: pide marcadores y marca la jornada como procesada.
+        await scheduler._svc_get_match_results(jornada_id, fake)
+        await fake.jornadas.update_one({"_id": ObjectId(jornada_id)}, {"$set": {"processed": True}})
+        return {}
+
+    monkeypatch.setattr(scheduler, "_process_jornada_core", core)
     monkeypatch.setattr("config.CURRENT_SEASON", "Apertura 2026")
     return fake
 

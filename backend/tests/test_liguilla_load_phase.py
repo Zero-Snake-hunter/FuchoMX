@@ -333,6 +333,7 @@ async def test_creacion_con_recordatorio(fdb, fetch):
     await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
     j = await fdb.jornadas.find_one({"type": "liguilla"})
     assert j["notified_reminder"] is False and j["reminder_hours"] == 2
+    assert j["sin_castigos"] is False
 
 
 @pytest.mark.asyncio
@@ -397,6 +398,10 @@ async def test_ida_jugada_entra_cerrada_con_marcador(fdb, fetch, monkeypatch):
     vuelta = await fdb.matches.find_one({"ext_id_365": 4903194})
     assert (vuelta["status"], vuelta["home_score"]) == ("scheduled", None)
     assert "closed_on_load" not in vuelta
+    assert (await fdb.jornadas.find_one({"type": "liguilla"}))["sin_castigos"] is True
+    # Recargar conserva la marca.
+    again = await liguilla.load_liguilla_phase(_req(), current_user=ADMIN)
+    assert again["jornada"]["sin_castigos"] is True
 
 
 @pytest.mark.asyncio

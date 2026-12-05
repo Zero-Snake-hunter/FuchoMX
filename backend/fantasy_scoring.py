@@ -141,6 +141,17 @@ def calculate_player_points(player_stats: dict, position: str) -> dict:
     return {"total_points": points, "breakdown": breakdown}
 
 
+async def playable_player_stats(jornada_obj_id, database) -> list:
+    """Stats de la jornada que cuentan para Once: se excluyen los partidos que
+    se cargaron ya empezados (closed_on_load), porque se conocía su resultado."""
+    closed = await database.matches.find(
+        {"jornada_id": jornada_obj_id, "closed_on_load": True}, {"_id": 1}
+    ).to_list(100)
+    closed_ids = {m["_id"] for m in closed}
+    stats = await database.player_match_stats.find({"jornada_id": jornada_obj_id}).to_list(5000)
+    return [s for s in stats if s.get("match_id") not in closed_ids]
+
+
 async def calculate_fantasy_points(jornada_id: str) -> dict:
     """Calcula puntos fantasy para todos los equipos de una jornada."""
     jornada_obj_id = ObjectId(jornada_id)
@@ -153,8 +164,7 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
         team_lineups.setdefault(team_id, []).append(lineup)
 
     player_stats_map: dict = {}
-    all_stats = await db.player_match_stats.find({"jornada_id": jornada_obj_id}).to_list(1000)
-    for stat in all_stats:
+    for stat in await playable_player_stats(jornada_obj_id, db):
         player_stats_map[stat["player_id"]] = stat
 
     team_results = []
@@ -177,6 +187,7 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
                 if dt_team_id:
                     match = await db.matches.find_one({
                         "jornada_id": jornada_obj_id,
+                        "closed_on_load": {"$ne": True},
                         "$or": [
                             {"home_team_id": dt_team_id},
                             {"away_team_id": dt_team_id}
@@ -214,6 +225,11 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
                     })
 
         # Guardar en fantasy_points_log
+        previous = await db.fantasy_points_log.find({
+            "fantasy_team_id": fantasy_team_id,
+            "jornada_id": jornada_obj_id
+        }).to_list(100)
+        previous_points = sum(p.get("total_points", 0) for p in previous)
         await db.fantasy_points_log.delete_many({
             "fantasy_team_id": fantasy_team_id,
             "jornada_id": jornada_obj_id
@@ -229,7 +245,8 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
         })
         await db.users.update_one(
             {"_id": fantasy_team["user_id"]},
-            {"$inc": {"fantasy_total_points": team_total_points}}
+            # Solo la diferencia: reprocesar la jornada no suma dos veces.
+            {"$inc": {"fantasy_total_points": team_total_points - previous_points}}
         )
 
         team_results.append({

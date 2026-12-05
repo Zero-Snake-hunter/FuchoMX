@@ -9,7 +9,7 @@ from achievements import award_achievement
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
 from database import db, get_active_competition
 from dependencies import get_current_user
-from fantasy_scoring import calculate_player_points
+from fantasy_scoring import calculate_player_points, playable_player_stats
 from models import FantasyLineupSubmit, FantasyTeamCreate
 
 logger = logging.getLogger(__name__)
@@ -353,9 +353,7 @@ async def get_fantasy_results(
     if not lineup_items:
         return {"has_lineup": False, "players": [], "total_points": 0}
 
-    all_stats = await db.player_match_stats.find(
-        {"jornada_id": jornada_obj_id}
-    ).to_list(5000)
+    all_stats = await playable_player_stats(jornada_obj_id, db)
     stats_by_player_id = {s["player_id"]: s for s in all_stats}
 
     players_result = []

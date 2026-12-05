@@ -376,6 +376,11 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
     if existing and existing.get("processed") is True:
         raise HTTPException(status_code=409, detail=f"La fase {phase} de {season} ya fue procesada")
     jornada_id = existing["_id"] if existing else None
+    # Una fase que se carga ya empezada deja muy poco tiempo para jugarla: sin castigos.
+    if existing:
+        sin_castigos = existing.get("sin_castigos") is True
+    else:
+        sin_castigos = any(pg["status"] in CLOSED_STATUSES for pg in planned_games)
     kickoffs = [pg["start_at"] for pg in planned_games]
     start_date = min(kickoffs) if kickoffs else None
     end_date = max(kickoffs) + timedelta(days=1) if kickoffs else None
@@ -458,7 +463,7 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
                 "action": "update" if existing else "create",
                 "id": str(jid) if jid else None,
                 "start_date": _iso(start_date), "end_date": _iso(end_date),
-                "title": title, "active_teams": active_teams,
+                "title": title, "active_teams": active_teams, "sin_castigos": sin_castigos,
             },
             "matches": [
                 {"ext_id_365": m["ext_id_365"], "home": m["home"], "away": m["away"],
@@ -502,6 +507,7 @@ async def load_liguilla_phase(body: LiguillaLoadPhaseRequest, current_user: dict
             **jornada_fields, "competition": "liga_mx", "season": season, "type": "liguilla",
             "phase": phase, "week_number": week_number, "status": "upcoming",
             "processed": False, "notified_reminder": False, "reminder_hours": 2, "created_at": now,
+            "sin_castigos": sin_castigos,
         })).inserted_id
 
     for m in match_plan:

@@ -2,6 +2,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
+from bson import ObjectId
 from mongomock_motor import AsyncMongoMockClient
 
 import scheduler
@@ -14,7 +15,15 @@ def fdb(monkeypatch):
     monkeypatch.setattr("scheduler.db", fake)
     monkeypatch.setattr("routers.liguilla.db", fake)
     monkeypatch.setattr(scheduler, "_svc_get_match_results", AsyncMock(return_value={"matches_updated": 0}))
+    monkeypatch.setattr(scheduler, "_process_jornada_core", _fake_core(fake))
     return fake
+
+
+def _fake_core(db):
+    async def core(jornada_id):
+        await db.jornadas.update_one({"_id": ObjectId(jornada_id)}, {"$set": {"processed": True}})
+        return {}
+    return AsyncMock(side_effect=core)
 
 
 async def _teams(db):

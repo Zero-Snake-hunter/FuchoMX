@@ -67,11 +67,17 @@ async def _process_claimed_liguilla_phase(jornada: dict):
         logger.info(f"⏳ Liguilla {phase}: {len(pending)} partidos pendientes")
         return
 
-    try:
-        scores_result = await _svc_get_match_results(str(jornada_id), db)
-        logger.info(f"✅ Liguilla {phase} scores: {scores_result.get('matches_updated', 0)} actualizados")
-    except Exception as e:
-        logger.error(f"❌ Error calculando scores liguilla {phase}: {e}")
+    if season != LEGACY_LIGUILLA_SEASON:
+        # Mismo proceso que una jornada regular: marcadores, castigos/bonus,
+        # puntos de Quiniela y Once, logros. Si falla, la fase no se cierra y se
+        # reintenta; los puntos ya aplicados no se duplican.
+        await _process_jornada_core(str(jornada_id))
+    else:
+        try:
+            scores_result = await _svc_get_match_results(str(jornada_id), db)
+            logger.info(f"✅ Liguilla {phase} scores: {scores_result.get('matches_updated', 0)} actualizados")
+        except Exception as e:
+            logger.error(f"❌ Error calculando scores liguilla {phase}: {e}")
 
     await db.jornadas.update_one(
         {"_id": jornada_id},
