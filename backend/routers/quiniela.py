@@ -17,7 +17,7 @@ router = APIRouter(prefix="/quiniela")
 # Fuentes de points_log que cuentan como "puntos de quiniela" de una jornada
 # — el acierto normal (3 pts c/u), la penalización por no seleccionar, y el
 # bonus de nuevo usuario. Ver scoring_penalties.py.
-QUINIELA_POINT_SOURCES = ["QUINIELA", "QUINIELA_PENALIZACION", "QUINIELA_BONUS_NUEVO"]
+QUINIELA_POINT_SOURCES = ["QUINIELA", "QUINIELA_PENALIZACION", "QUINIELA_BONUS_NUEVO", "QUINIELA_INICIO"]
 
 
 @router.post("/submit")
@@ -247,7 +247,7 @@ async def get_jornada_resultados(
 
     points_docs = await db.points_log.find({
         "user_id": current_user["_id"], "jornada_id": jornada_obj_id,
-        "source": {"$in": QUINIELA_POINT_SOURCES},
+        "source": {"$in": [s for s in QUINIELA_POINT_SOURCES if s != "QUINIELA_INICIO"]},
     }).to_list(10)
     total_puntos = sum(p.get("points", 0) for p in points_docs)
 

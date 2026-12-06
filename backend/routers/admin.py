@@ -9,6 +9,7 @@ import httpx
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status
 
+import config
 from config import API_FOOTBALL_KEY
 from database import db, get_active_competition
 from dependencies import get_admin_user
@@ -20,7 +21,7 @@ from services.liga_mx_stats_service import sync_match_stats_365, _normalize_play
 from real_liga_mx_data import CLAUSURA_2026_DATES
 from apertura_2026_data import APERTURA_2026_TEAMS
 from services.api_football_service import get_players_by_team as _af_get_players
-from seasons import select_active_jornada
+from seasons import jornada_season, select_active_jornada
 from services.push_service import notify_jornada_open
 
 logger = logging.getLogger(__name__)
@@ -436,8 +437,26 @@ async def recuperar_puntos_quiniela(dry_run: bool = True, current_user: dict = D
     return await recover_quiniela_points(dry_run=dry_run)
 
 
+async def _guard_closed_season(jornada_id: str, force: bool):
+    """Las jornadas regulares del Apertura 2026 no se recalculan con las reglas
+    nuevas salvo que se pida expresamente."""
+    try:
+        jornada = await db.jornadas.find_one({"_id": ObjectId(jornada_id)})
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de jornada inválido")
+    if (not force and jornada and jornada.get("type") != "liguilla"
+            and jornada.get("competition", "liga_mx") == "liga_mx"
+            and jornada_season(jornada) == config.LEGACY_REGULAR_SEASON):
+        raise HTTPException(
+            status_code=409,
+            detail="Jornada del Apertura 2026 ya cerrada: recalcularla cambiaría puntos hacia atrás (usa force=true)",
+        )
+
+
 @router.post("/admin/process-jornada/{jornada_id}")
-async def process_jornada_endpoint(jornada_id: str, current_user: dict = Depends(get_admin_user)):
+async def process_jornada_endpoint(jornada_id: str, force: bool = False,
+                                   current_user: dict = Depends(get_admin_user)):
+    await _guard_closed_season(jornada_id, force)
     result = await _process_jornada_core(jornada_id)
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
@@ -634,7 +653,8 @@ async def sync_dt_names(current_user: dict = Depends(get_admin_user)):
 
 
 @router.post("/admin/jornada/{jornada_id}/sync-365-stats")
-async def sync_jornada_stats_365(jornada_id: str, current_user: dict = Depends(get_admin_user)):
+async def sync_jornada_stats_365(jornada_id: str, force: bool = False,
+                                 current_user: dict = Depends(get_admin_user)):
     """
     Trae stats reales (goles, tarjetas, minutos) de 365Scores para cada
     partido "finished" de la jornada que tenga ext_id_365, empareja
@@ -651,6 +671,7 @@ async def sync_jornada_stats_365(jornada_id: str, current_user: dict = Depends(g
     jornada = await db.jornadas.find_one({"_id": jornada_oid})
     if not jornada:
         raise HTTPException(status_code=404, detail="Jornada no encontrada")
+    await _guard_closed_season(jornada_id, force)
 
     matches = await db.matches.find({
         "jornada_id": jornada_oid, "status": "finished", "ext_id_365": {"$exists": True},

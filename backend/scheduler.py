@@ -8,7 +8,7 @@ import config
 from config import LEGACY_LIGUILLA_SEASON
 from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
-from jornada_processor import _process_jornada_core, close_and_advance_jornada
+from jornada_processor import _process_jornada_core, close_and_advance_jornada, recheck_once_stats
 from liguilla_auto import run_liguilla_automation
 from match_state import awaiting_result
 from mx_time import games_of_mx_today
@@ -368,6 +368,13 @@ async def _auto_update_scores():
                 await run_liguilla_automation(active_competition, now)
             except Exception as exc:
                 logger.error(f"❌ Error en la liguilla automática: {exc}")
+            # ──────────────────────────────────────────────────────────────────────
+
+            # ── Once: segunda pasada de estadísticas de jornadas procesadas ───────
+            try:
+                await recheck_once_stats(now)
+            except Exception as exc:
+                logger.error(f"❌ Error repasando estadísticas del Once: {exc}")
             # ──────────────────────────────────────────────────────────────────────
 
             games = await games_of_mx_today(_fetch_365scores, now)

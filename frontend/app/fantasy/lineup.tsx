@@ -161,6 +161,13 @@ export default function LineupScreen() {
     }
   };
 
+  // En liguilla solo se puede elegir de los equipos que juegan la ronda.
+  const isLiguilla = currentJornada?.type === 'liguilla';
+  const roundTeamIds = new Set(
+    (currentJornada?.matches ?? []).flatMap((m: any) => [m.home_team?.id, m.away_team?.id])
+  );
+  const eligibleTeams = isLiguilla ? teams.filter((t: any) => roundTeamIds.has(t.id)) : teams;
+
   // Función para regresar
   const handleGoBack = () => {
     router.back();
@@ -375,7 +382,7 @@ export default function LineupScreen() {
           <Ionicons name="checkmark-circle" size={80} color="#00A551" />
           <Text style={styles.submittedTitle}>¡Alineación Enviada!</Text>
           <Text style={styles.submittedSubtitle}>
-            Ya enviaste tu alineación para{'\n'}{currentJornada?.type === 'liguilla' && currentJornada?.title ? currentJornada.title.replace('Liguilla Clausura 2026 — ', '') : `Jornada ${currentJornada?.week_number}`}
+            Ya enviaste tu alineación para{'\n'}{currentJornada?.type === 'liguilla' && currentJornada?.title ? currentJornada.title.replace(/^Liguilla .*? — /, '') : `Jornada ${currentJornada?.week_number}`}
           </Text>
           <TouchableOpacity
             style={[styles.submitButton, { marginTop: 32, width: 250 }]}
@@ -400,7 +407,7 @@ export default function LineupScreen() {
           <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>
-          {currentJornada ? currentJornada?.type === 'liguilla' && currentJornada?.title ? currentJornada.title.replace('Liguilla Clausura 2026 — ', '') : `J${currentJornada?.week_number} - Alineación` : 'Armar Alineación'}
+          {currentJornada ? currentJornada?.type === 'liguilla' && currentJornada?.title ? currentJornada.title.replace(/^Liguilla .*? — /, '') : `J${currentJornada?.week_number} - Alineación` : 'Armar Alineación'}
         </Text>
         <View style={styles.headerRight}>
           <Text style={styles.countText}>{selectedCount}/11</Text>
@@ -408,6 +415,11 @@ export default function LineupScreen() {
       </View>
 
       <ScrollView style={styles.scrollView}>
+        {isLiguilla && (
+          <Text style={styles.roundNote}>
+            Una sola alineación para ida y vuelta. Solo equipos de esta ronda. Cierra al empezar la ida.
+          </Text>
+        )}
         {/* Field con líneas de cancha reales */}
         <View style={styles.field}>
           {/* ── Líneas de la cancha (absolutas, debajo de los jugadores) ── */}
@@ -509,7 +521,7 @@ export default function LineupScreen() {
               </TouchableOpacity>
             </View>
             <FlatList
-              data={teams}
+              data={eligibleTeams}
               keyExtractor={(item: any) => item.id}
               renderItem={({ item }) => {
                 const colors = getTeamColors(item);
@@ -605,7 +617,7 @@ export default function LineupScreen() {
               </TouchableOpacity>
             </View>
             <FlatList
-              data={teams}
+              data={eligibleTeams}
               keyExtractor={(item: any) => item.id}
               renderItem={({ item }) => {
                 const colors = getTeamColors(item);
@@ -633,6 +645,13 @@ export default function LineupScreen() {
 }
 
 const styles = StyleSheet.create({
+  roundNote: {
+    color: '#CCCCCC',
+    fontSize: 13,
+    textAlign: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
   container: {
     flex: 1,
     backgroundColor: '#000000',
