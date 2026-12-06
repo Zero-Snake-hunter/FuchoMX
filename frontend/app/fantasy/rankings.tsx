@@ -33,8 +33,14 @@ export default function FantasyRankingsScreen() {
 
   const loadRankings = async () => {
     try {
-      const response = await api.get(`/api/fantasy/rankings`);
-      setRankings(response.data.rankings);
+      const response = await api.get(`/api/fantasy/rankings/general`);
+      setRankings(response.data.rankings.map((r: any) => ({
+        position: r.rank,
+        user_id: r.user_id,
+        team_name: r.team_name,
+        display_name: r.user_name,
+        points: r.total_points,
+      })));
     } catch (error) {
       console.error('Error loading rankings:', error);
       showToast('error', 'No se pudieron cargar los rankings');

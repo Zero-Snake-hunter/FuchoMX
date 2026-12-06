@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from bson import ObjectId
 
@@ -11,7 +11,7 @@ from match_state import all_settled
 from quiniela_points import add_missing_points
 from seasons import next_week_query
 from scoring_penalties import apply_jornada_close_adjustments
-from services.player_stats_service import get_player_stats as _svc_get_player_stats
+from services.liga_mx_stats_service import get_jornada_stats as _svc_get_player_stats
 from services.scores_service import get_match_results as _svc_get_match_results
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ async def _process_jornada_unlocked(jornada_id: str) -> dict:
     1. Resultados de partidos (365Scores → ESPN fallback)
     1.5. Cierre de jornada: castigos por no seleccionar + bonus nuevos usuarios
     2. Puntos de Quiniela
-    3. Stats de jugadores (ESPN Summary)
+    3. Stats de jugadores (365Scores)
     4. Puntos de Fantasy
     5. Logros y achievements
     Marca la jornada como processed=True solo si no le quedan partidos pendientes.
@@ -127,10 +127,14 @@ async def _process_jornada_unlocked(jornada_id: str) -> dict:
             logger.error(f"  ❌ Achievements error: {exc}")
 
     if complete:
-        await db.jornadas.update_one(
-            {"_id": jornada_obj_id},
-            {"$set": {"processed": True, "processed_at": datetime.utcnow()}},
-        )
+        done = {"processed": True, "processed_at": datetime.utcnow()}
+        if jornada.get("processed") is not True:
+            # Las estadísticas se corrigen después del partido: segunda pasada.
+            missing = stats_result.get("missing", [])
+            wait = timedelta(minutes=30) if missing else timedelta(hours=6)
+            done.update(once_stats_missing=missing, once_recheck_at=datetime.utcnow() + wait,
+                        once_recheck_count=0)
+        await db.jornadas.update_one({"_id": jornada_obj_id}, {"$set": done})
 
     summary = {
         "jornada_id":           jornada_id,
@@ -147,6 +151,36 @@ async def _process_jornada_unlocked(jornada_id: str) -> dict:
     }
     logger.info(f"✅ Jornada {jornada.get('week_number')} procesada: {summary}")
     return summary
+
+
+ONCE_MAX_RECHECKS = 12
+
+
+async def recheck_once_stats(now: datetime | None = None) -> int:
+    """Vuelve a pedir las estadísticas de jornadas ya procesadas y recalcula el
+    Once (solo mueve la diferencia). Reintenta cada hora mientras falten partidos."""
+    now = now or datetime.utcnow()
+    due = await db.jornadas.find({"once_recheck_at": {"$lte": now}}).to_list(5)
+    for jornada in due:
+        jornada_id = str(jornada["_id"])
+        count = jornada.get("once_recheck_count", 0) + 1
+        try:
+            async with _process_lock:
+                result = await _svc_get_player_stats(jornada_id, db)
+                await calculate_fantasy_points(jornada_id)
+            missing = result.get("missing", [])
+        except Exception as exc:
+            logger.error(f"❌ Once: repaso de la jornada {jornada_id} falló: {exc}")
+            missing = jornada.get("once_stats_missing") or ["error"]
+        update = {"$set": {"once_stats_missing": missing, "once_recheck_count": count}}
+        if missing and count < ONCE_MAX_RECHECKS:
+            update["$set"]["once_recheck_at"] = now + timedelta(hours=1)
+        else:
+            update["$unset"] = {"once_recheck_at": ""}
+            if missing:
+                logger.error(f"❌ Once: jornada {jornada_id} quedó sin estadísticas en {len(missing)} partido(s)")
+        await db.jornadas.update_one({"_id": jornada["_id"]}, update)
+    return len(due)
 
 
 async def close_and_advance_jornada(jornada_oid: ObjectId, reminder_hours: int = 2) -> dict:

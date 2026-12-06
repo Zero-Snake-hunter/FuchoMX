@@ -21,6 +21,10 @@ import unicodedata
 import httpx
 from datetime import datetime
 
+from bson import ObjectId
+
+from services.player_stats_service import get_player_stats
+
 logger = logging.getLogger(__name__)
 
 _365SCORES_GAME_URL = (
@@ -36,8 +40,14 @@ _EVENT_GOAL        = 1
 _EVENT_YELLOW_CARD = 2
 _EVENT_RED_CARD    = 3
 
+_EVENT_SUBSTITUTION = 1000
+_EVENT_PENALTY_MISS = 6
+_STAGE_SHOOTOUT     = 11   # tanda de penales: no puntúa
+
 _STAT_MINUTES_PLAYED = 30
 _STAT_SAVES          = 23
+_STAT_GOALS_CONCEDED = 35  # solo viene en porteros
+_STAT_PENALTIES_SAVED = 44  # "1" o "atajados/recibidos" ("0/1")
 
 _STATUS_STARTER = 1
 _STATUS_SUB     = 2
@@ -116,6 +126,67 @@ def _parse_minutes(raw) -> int:
         return 0
 
 
+def _first_number(raw) -> int:
+    try:
+        return int(str(raw).split("/")[0].strip())
+    except (ValueError, TypeError):
+        return 0
+
+
+def _event_time(event: dict) -> tuple:
+    return (event.get("gameTime") or 0, event.get("addedTime") or 0)
+
+
+def _pitch_intervals(events: list) -> tuple[dict, dict]:
+    """Momento en que cada jugador entró y salió (cambios y expulsiones)."""
+    entered, left = {}, {}
+    for ev in events:
+        etype = ev.get("eventType", {}).get("id")
+        if etype == _EVENT_SUBSTITUTION:
+            if ev.get("playerId"):
+                entered[ev["playerId"]] = _event_time(ev)
+            for extra in ev.get("extraPlayers") or []:
+                out = extra.get("playerId") if isinstance(extra, dict) else extra
+                if out:
+                    left[out] = _event_time(ev)
+        elif etype == _EVENT_RED_CARD and ev.get("playerId"):
+            left[ev["playerId"]] = _event_time(ev)
+    return entered, left
+
+
+def _best_rated(lineup_members: list) -> set:
+    """Jugador(es) del partido: la calificación más alta de 365Scores."""
+    rated = [(m.get("ranking") or 0, m.get("id")) for m in lineup_members]
+    best = max((r for r, _ in rated), default=0)
+    return {pid for r, pid in rated if r == best} if best > 0 else set()
+
+
+async def get_jornada_stats(jornada_id: str, db) -> dict:
+    """Stats de todos los partidos terminados de una jornada que cuentan para el
+    Once. `missing` son los partidos que se quedaron sin estadísticas."""
+    jornada = await db.jornadas.find_one({"_id": ObjectId(jornada_id)})
+    if not jornada:
+        return {"error": "Jornada no encontrada", "players_saved": 0, "missing": []}
+    if jornada.get("competition", "liga_mx") != "liga_mx":
+        return await get_player_stats(jornada_id, db)
+
+    matches = await db.matches.find({
+        "jornada_id": jornada["_id"], "status": "finished", "closed_on_load": {"$ne": True},
+    }).to_list(50)
+    saved, missing = 0, []
+    for match in matches:
+        try:
+            result = await sync_match_stats_365(match, db)
+        except Exception as exc:
+            result = {"error": str(exc)}
+        matched = result.get("players_matched", 0)
+        saved += matched
+        if "error" in result or not matched:
+            missing.append(str(match["_id"]))
+            logger.warning(f"Once sin estadísticas en partido {match['_id']}: {result.get('error', 'sin jugadores')}")
+    return {"jornada_id": jornada_id, "players_saved": saved, "missing": missing}
+
+
 async def sync_match_stats_365(match: dict, db) -> dict:
     """
     Obtiene stats de un partido de Liga MX desde 365Scores usando el
@@ -158,11 +229,21 @@ async def sync_match_stats_365(match: dict, db) -> dict:
     assists_map: dict[int, int] = {}
     yellow_map: dict[int, int] = {}
     red_map: dict[int, int] = {}
+    own_goal_map: dict[int, int] = {}
+    penalty_missed_map: dict[int, int] = {}
+    goal_times: list = []  # (equipo que anota, momento)
 
-    for ev in game.get("events", []):
+    events = [e for e in game.get("events", []) if e.get("stageId") != _STAGE_SHOOTOUT]
+    for ev in events:
         etype = ev.get("eventType", {}).get("id")
         pid = ev.get("playerId")
         if etype == _EVENT_GOAL:
+            # En un autogol, competitorId es el equipo beneficiado.
+            goal_times.append((ev.get("competitorId"), _event_time(ev)))
+            if ev.get("eventType", {}).get("subTypeName") == "Own Goal":
+                if pid:
+                    own_goal_map[pid] = own_goal_map.get(pid, 0) + 1
+                continue
             if pid:
                 goals_map[pid] = goals_map.get(pid, 0) + 1
             extra = ev.get("extraPlayers", [])
@@ -176,6 +257,14 @@ async def sync_match_stats_365(match: dict, db) -> dict:
         elif etype == _EVENT_RED_CARD:
             if pid:
                 red_map[pid] = red_map.get(pid, 0) + 1
+        elif etype == _EVENT_PENALTY_MISS:
+            if pid:
+                penalty_missed_map[pid] = penalty_missed_map.get(pid, 0) + 1
+
+    entered, left = _pitch_intervals(events)
+    motm = _best_rated(
+        home.get("lineups", {}).get("members", []) + away.get("lineups", {}).get("members", [])
+    )
 
     jornada_id = match["jornada_id"]
     team_lookup = {
@@ -201,7 +290,7 @@ async def sync_match_stats_365(match: dict, db) -> dict:
     player_docs = []
     unmatched = []
 
-    for competitor, opp_score in ((home, away_score), (away, home_score)):
+    for competitor in (home, away):
         comp_id = competitor.get("id")
         team_id = team_lookup.get(comp_id)
         if team_id is None:
@@ -233,6 +322,8 @@ async def sync_match_stats_365(match: dict, db) -> dict:
 
             minutes = 0
             saves = 0
+            conceded_stat = None
+            penalty_saved = 0
             for stat in member.get("stats", []):
                 stat_type = stat.get("type")
                 if stat_type == _STAT_MINUTES_PLAYED:
@@ -242,6 +333,10 @@ async def sync_match_stats_365(match: dict, db) -> dict:
                         saves = int(stat.get("value", 0))
                     except (ValueError, TypeError):
                         saves = 0
+                elif stat_type == _STAT_GOALS_CONCEDED:
+                    conceded_stat = _first_number(stat.get("value"))
+                elif stat_type == _STAT_PENALTIES_SAVED:
+                    penalty_saved = _first_number(stat.get("value"))
 
             if minutes == 0:
                 if status == _STATUS_STARTER:
@@ -253,7 +348,12 @@ async def sync_match_stats_365(match: dict, db) -> dict:
                     in_min = _parse_minutes(sub_data.get("minute")) if sub_data else 0
                     minutes = max(0, 90 - in_min)
 
-            clean_sheet = (opp_score == 0) and (minutes >= 60)
+            # Goles que recibió su equipo mientras estaba en la cancha.
+            start, end = entered.get(pid, (-1, 0)), left.get(pid, (999, 0))
+            conceded = sum(1 for team, when in goal_times if team != comp_id and start < when <= end)
+            if conceded_stat is not None:
+                conceded = conceded_stat
+            clean_sheet = (conceded == 0) and (minutes >= 60)
 
             player_docs.append({
                 "jornada_id":     jornada_id,
@@ -271,12 +371,12 @@ async def sync_match_stats_365(match: dict, db) -> dict:
                 "yellow_card":    yellow_map.get(pid, 0),
                 "red_card":       red_map.get(pid, 0),
                 "clean_sheet":    clean_sheet if position in ("POR", "DEF") else False,
-                "goals_conceded": opp_score if position in ("POR", "DEF") else 0,
+                "goals_conceded": conceded if position in ("POR", "DEF") else 0,
                 "saves":          saves,
-                "penalty_saved":  0,
-                "penalty_missed": 0,
-                "own_goal":       0,
-                "man_of_the_match": False,
+                "penalty_saved":  penalty_saved,
+                "penalty_missed": penalty_missed_map.get(pid, 0),
+                "own_goal":       own_goal_map.get(pid, 0),
+                "man_of_the_match": pid in motm,
                 "created_at":     datetime.utcnow(),
             })
 
