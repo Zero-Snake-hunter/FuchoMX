@@ -111,9 +111,10 @@ Agencia de marketing digital para PyMEs en Aguascalientes.
 ### Render
 - FuchoMX API (FastAPI)
 - Bot de Telegram de Pokétarot (desde dic-2026, repo aparte)
+- Lista Negra 69-B API (desde dic-2026; cron semanal en Cloudflare Worker `listanegra-cron`)
 
 ### Railway (inactivo desde oct-2026)
-- La prueba venció; los servicios viejos de FuchoMX y Árbol de Sefirot están dados de baja (histórico).
+- La prueba venció; los servicios viejos de FuchoMX, Árbol de Sefirot, Pokétarot y Lista Negra están dados de baja (histórico).
 - n8n (pendiente instalar; elegir dónde)
 
 ## 🔧 Comandos frecuentes
