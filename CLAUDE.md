@@ -95,7 +95,7 @@ server.py → routers/* + scheduler (solo bootstrap)
 Bot de acompañamiento espiritual cristiano interdenominacional vía WhatsApp.
 - **Repo:** `Zero-Snake-hunter/-arbol-de-Sefirot` (contiene el prompt y la versión anterior)
 - **Cómo corre hoy (desde ~ago-2026):** WhatsApp, con Claude Haiku. Detalle en `CLAUDE.local.md`.
-- **Histórico (abr-may 2026):** Node.js + WhatsApp Cloud API de Meta en Railway. Se dejó por la verificación de Meta estancada. Revisar si el servicio de Railway sigue activo.
+- **Histórico (abr-may 2026):** Node.js + WhatsApp Cloud API de Meta en Railway. Se dejó por la verificación de Meta estancada. El servicio de Railway ya no corre: la prueba venció y está dado de baja (verificado 2026-12-09).
 - **Estado:** Jorge revisa la verificación de Meta para volver a la API oficial.
 
 ### Distrito Digital (DD)
@@ -110,10 +110,12 @@ Agencia de marketing digital para PyMEs en Aguascalientes.
 
 ### Render
 - FuchoMX API (FastAPI)
+- Bot de Telegram de Pokétarot (desde dic-2026, repo aparte)
+- Lista Negra 69-B API (desde dic-2026; cron semanal en Cloudflare Worker `listanegra-cron`)
 
-### Railway
-- Servicio anterior de Árbol de Sefirot (histórico; verificar si sigue corriendo)
-- n8n (pendiente instalar)
+### Railway (inactivo desde oct-2026)
+- La prueba venció; los servicios viejos de FuchoMX, Árbol de Sefirot, Pokétarot y Lista Negra están dados de baja (histórico).
+- n8n (pendiente instalar; elegir dónde)
 
 ## 🔧 Comandos frecuentes
 
@@ -143,7 +145,7 @@ gh repo clone Zero-Snake-hunter/-arbol-de-Sefirot
 ## 🔴 Reglas críticas
 
 - **NUNCA** hacer push a main sin revisar que no hay jornadas activas en FuchoMX
-- **NUNCA** modificar variables de entorno en Render (FuchoMX) o Railway sin confirmación
+- **NUNCA** modificar variables de entorno en Render sin confirmación
 - **NUNCA** borrar archivos — mover a carpeta backup o usar git
 - **NUNCA** enviar correos o mensajes sin confirmación explícita de Jorge
 - **NUNCA** commitear credenciales, tokens o contraseñas
@@ -153,7 +155,7 @@ gh repo clone Zero-Snake-hunter/-arbol-de-Sefirot
 
 ## 📧 Credenciales y accesos (referencias, no valores)
 
-- API Keys en Render (FuchoMX) / Railway (Árbol de Sefirot) → variables de entorno del proyecto
+- API Keys en Render (FuchoMX) → variables de entorno del proyecto
 - Anthropic API Key → variable `ANTHROPIC_API_KEY`
 - GitHub token → `gh auth status` para verificar
 - Hostinger SMTP → ver `CLAUDE.local.md`
