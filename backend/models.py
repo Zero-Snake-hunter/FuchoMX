@@ -86,8 +86,8 @@ class JoinLeagueRequest(BaseModel):
 # ── Admin ─────────────────────────────────────────────────────────────────────
 
 class UpdateScoreRequest(BaseModel):
-    home_score: int
-    away_score: int
+    home_score: int = Field(ge=0, le=99)
+    away_score: int = Field(ge=0, le=99)
 
 
 class UpdateKickoffRequest(BaseModel):
@@ -141,6 +141,7 @@ class BracketUpdateRequest(BaseModel):
     semis_left_winner: Optional[str] = None
     semis_right_winner: Optional[str] = None
     champion: Optional[str] = None
+    temporada: Optional[str] = None  # por defecto la temporada en curso; se indica para temporadas ya cerradas
 
 
 class LiguillaLoadPhaseRequest(BaseModel):

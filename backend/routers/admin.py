@@ -342,6 +342,10 @@ async def update_jornada_visibility(jornada_id: str, body: UpdateVisibilityReque
 @router.put("/admin/match/{match_id}/score")
 async def update_match_score(match_id: str, scores: UpdateScoreRequest,
                              current_user: dict = Depends(get_admin_user)):
+    try:
+        ObjectId(match_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de partido inválido")
     match = await db.matches.find_one({"_id": ObjectId(match_id)})
     if not match:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Partido no encontrado")
@@ -386,7 +390,10 @@ async def update_match_kickoff(match_id: str, body: UpdateKickoffRequest,
 
 @router.post("/admin/jornada/{jornada_id}/calculate-points")
 async def calculate_jornada_points(jornada_id: str, current_user: dict = Depends(get_admin_user)):
-    jornada_obj_id = ObjectId(jornada_id)
+    try:
+        jornada_obj_id = ObjectId(jornada_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de jornada inválido")
 
     jornada = await db.jornadas.find_one({"_id": jornada_obj_id})
     if not jornada:
@@ -402,7 +409,7 @@ async def calculate_jornada_points(jornada_id: str, current_user: dict = Depends
         h, a = match["home_score"], match["away_score"]
         match_results[match["_id"]] = "HOME" if h > a else ("AWAY" if a > h else "DRAW")
 
-    all_selections = await db.quiniela_selections.find({"jornada_id": jornada_obj_id}).to_list(10000)
+    all_selections = await db.quiniela_selections.find({"jornada_id": jornada_obj_id}).to_list(None)
     user_selections: dict = {}
     for sel in all_selections:
         user_selections.setdefault(sel["user_id"], []).append(sel)
@@ -415,14 +422,24 @@ async def calculate_jornada_points(jornada_id: str, current_user: dict = Depends
             3 for sel in selections
             if sel["match_id"] in match_results and sel["selection"] == match_results[sel["match_id"]]
         )
-        if points > 0:
+        # Idempotente: solo se abona la diferencia contra lo ya registrado, así
+        # llamarlo dos veces no duplica puntos ni crea registros repetidos.
+        logged = await db.points_log.find({
+            "user_id": user_id, "jornada_id": jornada_obj_id, "source": "QUINIELA"
+        }).to_list(None)
+        delta = points - sum(l.get("points", 0) for l in logged)
+        if delta == 0:
+            continue
+        if logged:
+            await db.points_log.update_one({"_id": logged[0]["_id"]}, {"$inc": {"points": delta}})
+        else:
             await db.points_log.insert_one({
                 "user_id": user_id, "jornada_id": jornada_obj_id,
-                "source": "QUINIELA", "points": points, "created_at": datetime.utcnow()
+                "source": "QUINIELA", "points": delta, "created_at": datetime.utcnow()
             })
-            await db.users.update_one({"_id": user_id}, {"$inc": {"total_points": points}})
-            users_updated += 1
-            total_points_awarded += points
+        await db.users.update_one({"_id": user_id}, {"$inc": {"total_points": delta}})
+        users_updated += 1
+        total_points_awarded += delta
 
     await db.jornadas.update_one({"_id": jornada_obj_id}, {"$set": {"status": "finished"}})
     logger.info(f"Calculated points for jornada {jornada_id}: {users_updated} users, {total_points_awarded} points")
@@ -704,10 +721,15 @@ async def sync_jornada_stats_365(jornada_id: str, force: bool = False,
 
 
 @router.post("/admin/close-all-jornadas")
-async def close_all_jornadas(current_user: dict = Depends(get_admin_user)):
+async def close_all_jornadas(confirm: bool = False, current_user: dict = Depends(get_admin_user)):
+    """Desactiva las jornadas activas SIN marcarlas como procesadas. OJO: una jornada
+    desactivada deja de procesarla el cierre automático (solo procesa las activas);
+    si le faltan puntos, usa /admin/jornada/{id}/process."""
+    if not confirm:
+        raise HTTPException(status_code=400, detail="Esto desactiva todas las jornadas activas: repite con ?confirm=true")
     result = await db.jornadas.update_many(
         {"is_active": True},
-        {"$set": {"is_active": False, "processed": True}}
+        {"$set": {"is_active": False}}
     )
     return {"message": f"{result.modified_count} jornada(s) cerrada(s) correctamente",
             "modified": result.modified_count}
