@@ -2,6 +2,7 @@ import logging
 from datetime import datetime
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
@@ -81,15 +82,17 @@ async def submit_quiniela(
             })
             continue
 
-        await db.quiniela_selections.update_one(
-            {
-                "user_id": current_user["_id"],
-                "jornada_id": jornada_id,
-                "match_id": ObjectId(match_id_str),
-            },
-            {"$set": {"selection": selection_val, "submitted_at": datetime.utcnow()}},
-            upsert=True
-        )
+        sel_filter = {
+            "user_id": current_user["_id"],
+            "jornada_id": jornada_id,
+            "match_id": ObjectId(match_id_str),
+        }
+        sel_update = {"$set": {"selection": selection_val, "submitted_at": datetime.utcnow()}}
+        try:
+            await db.quiniela_selections.update_one(sel_filter, sel_update, upsert=True)
+        except DuplicateKeyError:
+            # Dos envíos a la vez: el segundo ya encuentra el pick y solo lo actualiza.
+            await db.quiniela_selections.update_one(sel_filter, sel_update)
         saved.append({"match_id": match_id_str, "match": label, "selection": selection_val})
 
     logger.info(

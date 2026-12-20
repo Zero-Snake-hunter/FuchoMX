@@ -9,6 +9,7 @@ import json
 from datetime import datetime
 import sys
 import random
+import secrets
 import string
 
 # Configuration
@@ -25,12 +26,12 @@ def generate_unique_email():
 test_users = [
     {
         "email": generate_unique_email(),
-        "password": "test1234",
+        "password": secrets.token_urlsafe(12) + "Aa1!",
         "display_name": "Regression Tester"
     },
     {
         "email": generate_unique_email(), 
-        "password": "test1234",
+        "password": secrets.token_urlsafe(12) + "Aa1!",
         "display_name": "Second Tester"
     }
 ]
