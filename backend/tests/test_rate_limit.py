@@ -12,9 +12,9 @@ async def _register(client):
 
 
 @pytest.mark.asyncio
-async def test_login_bloquea_tras_10_fallos_aunque_la_clave_sea_correcta(auth_client):
+async def test_login_bloquea_tras_5_fallos_aunque_la_clave_sea_correcta(auth_client):
     await _register(auth_client)
-    for _ in range(10):
+    for _ in range(5):
         r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "mala"})
         assert r.status_code == 401
     r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
@@ -34,7 +34,7 @@ async def test_login_exitoso_limpia_el_contador(auth_client, mock_db):
 @pytest.mark.asyncio
 async def test_login_clave_ignora_mayusculas(auth_client):
     await _register(auth_client)
-    for i in range(10):
+    for i in range(5):
         variante = EMAIL.upper() if i % 2 else EMAIL
         await auth_client.post("/api/auth/login", json={"email": variante, "password": "mala"})
     r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
@@ -52,9 +52,9 @@ async def test_recover_maximo_3_por_hora_exista_o_no_el_correo(auth_client, sent
 
 
 @pytest.mark.asyncio
-async def test_login_9_fallos_aun_permite_la_clave_correcta(auth_client):
+async def test_login_4_fallos_aun_permite_la_clave_correcta(auth_client):
     await _register(auth_client)
-    for _ in range(9):
+    for _ in range(4):
         await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "mala"})
     r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
     assert r.status_code == 200
@@ -63,12 +63,12 @@ async def test_login_9_fallos_aun_permite_la_clave_correcta(auth_client):
 @pytest.mark.asyncio
 async def test_intentos_bloqueados_no_alargan_el_bloqueo(auth_client, mock_db):
     await _register(auth_client)
-    for _ in range(10):
+    for _ in range(5):
         await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "mala"})
     for _ in range(5):
         r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "mala"})
         assert r.status_code == 429
-    assert await mock_db.auth_rate_limits.count_documents({"key": f"login:{EMAIL}"}) == 10
+    assert await mock_db.auth_rate_limits.count_documents({"key": f"login:{EMAIL}"}) == 5
 
 
 @pytest.mark.asyncio
@@ -77,7 +77,7 @@ async def test_fallos_fuera_de_la_ventana_no_cuentan(auth_client, mock_db):
     await _register(auth_client)
     viejo = datetime.utcnow() - timedelta(minutes=16)
     await mock_db.auth_rate_limits.insert_many(
-        [{"key": f"login:{EMAIL}", "created_at": viejo} for _ in range(10)]
+        [{"key": f"login:{EMAIL}", "created_at": viejo} for _ in range(5)]
     )
     r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
     assert r.status_code == 200
@@ -103,7 +103,7 @@ async def test_rafaga_en_paralelo_de_recover_respeta_el_limite(auth_client, sent
 
     rs = await asyncio.gather(*[
         auth_client.post("/api/auth/recover-password", json={"email": "rafaga@ejemplo.mx"})
-        for _ in range(10)
+        for _ in range(5)
     ])
     assert sum(r.status_code == 200 for r in rs) <= 3
 
@@ -121,13 +121,14 @@ async def test_ensure_indexes_no_tumba_el_arranque(monkeypatch):
 @pytest.mark.asyncio
 async def test_reset_de_password_quita_el_bloqueo_de_login(auth_client, mock_db, sent_emails):
     await _register(auth_client)
-    for _ in range(10):
+    for _ in range(5):
         await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": "mala"})
     r = await auth_client.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
     assert r.status_code == 429
 
     await auth_client.post("/api/auth/recover-password", json={"email": EMAIL})
-    reset_token = (await mock_db.users.find_one({"email": EMAIL}))["password_reset_token"]
+    import re
+    reset_token = re.search(r"token=([\w-]+)", sent_emails.call_args[0][0]["html"]).group(1)
     r = await auth_client.post("/api/auth/reset-password", json={
         "token": reset_token, "new_password": "nueva123",
     })

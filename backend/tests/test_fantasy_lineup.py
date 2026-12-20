@@ -16,11 +16,11 @@ if not BASE_URL:
 
 # Test credentials from review_request
 EXISTING_USER_EMAIL = "fantasytest2@gmail.com"
-EXISTING_USER_PASSWORD = "Test123!"
+EXISTING_USER_PASSWORD = os.environ.get("FUCHO_TEST_PASSWORD", "")
 
 # New user for fresh flow
 NEW_USER_EMAIL = f"newuser_fantasy_{uuid.uuid4().hex[:6]}@test.com"
-NEW_USER_PASSWORD = "Test123!"
+NEW_USER_PASSWORD = uuid.uuid4().hex + "Aa1!"   # cuenta nueva de prueba, clave aleatoria por corrida
 
 @pytest.fixture(scope="module")
 def api():
@@ -32,6 +32,8 @@ def api():
 @pytest.fixture(scope="module")
 def existing_user_token(api):
     """Login with existing user (has fantasy team + submitted lineup)"""
+    if not EXISTING_USER_PASSWORD:
+        pytest.skip("Define FUCHO_TEST_PASSWORD para probar con el usuario existente")
     resp = api.post(f"{BASE_URL}/api/auth/login", json={
         "email": EXISTING_USER_EMAIL,
         "password": EXISTING_USER_PASSWORD
@@ -183,7 +185,7 @@ class TestFantasyFullFlow:
         email = f"TEST_fresh_fantasy_{uuid.uuid4().hex[:6]}@test.com"
         reg_resp = api.post(f"{BASE_URL}/api/auth/register", json={
             "email": email,
-            "password": "Test123!",
+            "password": NEW_USER_PASSWORD,
             "display_name": "FreshFantasyUser"
         })
         if reg_resp.status_code not in (200, 201):
@@ -191,7 +193,7 @@ class TestFantasyFullFlow:
             pass
         login_resp = api.post(f"{BASE_URL}/api/auth/login", json={
             "email": email,
-            "password": "Test123!"
+            "password": NEW_USER_PASSWORD
         })
         assert login_resp.status_code == 200, f"Login failed: {login_resp.text}"
         self.__class__._fresh_email = email
