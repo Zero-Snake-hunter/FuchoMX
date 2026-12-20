@@ -352,7 +352,7 @@ async def test_campeon_conocido_se_define_y_califica_una_sola_vez(fdb, monkeypat
 
     async def fake_grade(season):
         calls.append(season)
-        return {"season": season}
+        return {"season": season, "champion": "CAZ"}
 
     monkeypatch.setattr(bracket_points, "grade_bracket", fake_grade)
     await season_results.apply_known_results()
@@ -406,3 +406,88 @@ async def test_bracket_de_temporada_cerrada_abona_al_archivo(fdb, monkeypatch):
 
 async def _coro(v):
     return v
+
+
+# ── Correcciones de la segunda revisión (A1–A4) ───────────────────────────────
+
+def test_a1_listas_largas_no_dan_mas_puntos():
+    actual = {"cuartos": {"a", "b", "c", "d"}, "semis": {"a", "c"}, "campeon": {"a"}}
+    todos = list("abcdefghijklmnopqr")  # los 18 equipos
+    pred = {"cuartos_picks": todos, "semis_picks": todos, "champion": "a"}
+    # solo cuentan los primeros 4 y 2 distintos: a,b,c,d -> 20; a,b -> 10 (a acierta)
+    assert bracket_points.score_prediction(pred, actual) == {"cuartos": 20, "semis": 10, "campeon": 25}
+    pred = {"cuartos_picks": list("rqponmlkjihgfedcba"), "semis_picks": list("rqponmlkjihgfedcba"), "champion": "a"}
+    assert bracket_points.score_prediction(pred, actual) == {"cuartos": 0, "semis": 0, "campeon": 25}
+
+
+@pytest.mark.asyncio
+async def test_a1_el_envio_rechaza_mas_equipos_de_los_que_caben(fdb, monkeypatch):
+    from routers import liguilla
+    teams = {str(i): {"id": str(i)} for i in range(18)}
+    with pytest.raises(HTTPException) as e:
+        liguilla._validate_bracket_picks({"cuartos_picks": list(teams), "semis_picks": ["1", "2"], "champion": "1"}, teams)
+    assert e.value.status_code == 400
+    with pytest.raises(HTTPException):
+        liguilla._validate_bracket_picks({"cuartos_picks": ["1", "1"], "semis_picks": [], "champion": None}, teams)
+    with pytest.raises(HTTPException):
+        liguilla._validate_bracket_picks({"cuartos_picks": ["1"], "semis_picks": ["1", "2"], "champion": "9"}, teams)
+    ok = liguilla._validate_bracket_picks(
+        {"cuartos_picks": ["1", "2", "3", "4"], "semis_picks": ["1", "3"], "champion": "3"}, teams)
+    assert ok == (["1", "2", "3", "4"], ["1", "3"], "3")
+
+
+@pytest.mark.asyncio
+async def test_a2_etapa_incompleta_no_se_abona_y_luego_si(fdb, monkeypatch):
+    import liguilla_bracket
+    from routers import liguilla
+    uid = ObjectId()
+    await fdb.users.insert_one({"_id": uid, "total_points": 0})
+    await fdb.bracket_predictions.insert_one({"user_id": uid, "temporada": "Apertura 2026",
+                                              "cuartos_picks": ["a", "b", "c", "d"], "semis_picks": [], "champion": None})
+    async def teams(_c):
+        return {}
+    async def matches(_s, _t):
+        return {}
+    monkeypatch.setattr(liguilla, "_bracket_teams", teams)
+    monkeypatch.setattr(liguilla, "_season_liguilla", matches)
+    monkeypatch.setattr(bracket_points, "get_active_competition", lambda: _coro("liga_mx"))
+
+    def ties(ids):
+        return [{"winner_id": i} for i in ids]
+    monkeypatch.setattr(liguilla_bracket, "build_rounds", lambda *a, **k: {
+        "cuartos": ties(["a", "b"]) + [None, None], "semis": [], "final": None, "champion": None})
+    assert (await bracket_points.grade_bracket("Apertura 2026"))["awards"] == 0   # 2 de 4: no se abona
+    monkeypatch.setattr(liguilla_bracket, "build_rounds", lambda *a, **k: {
+        "cuartos": ties(["a", "b", "c", "d"]), "semis": [], "final": None, "champion": None})
+    assert (await bracket_points.grade_bracket("Apertura 2026"))["awards"] == 1
+    assert (await fdb.users.find_one({"_id": uid}))["total_points"] == 20
+
+
+@pytest.mark.asyncio
+async def test_a3_campeon_capturado_distinto_no_se_califica(fdb, monkeypatch):
+    import season_results
+    monkeypatch.setattr(season_results, "db", fdb)
+    calls = []
+
+    async def fake_grade(season):
+        calls.append(season)
+        return {"champion": "CAZ"}
+
+    monkeypatch.setattr(bracket_points, "grade_bracket", fake_grade)
+    await fdb.liguilla_results.insert_one({"temporada": "Apertura 2026", "champion": "Cruz Azul"})
+    assert await season_results.apply_known_results() == []
+    assert calls == []
+    assert "graded_at" not in await fdb.liguilla_results.find_one({"temporada": "Apertura 2026"})
+
+
+@pytest.mark.asyncio
+async def test_a3_si_el_cuadro_no_reconoce_al_campeon_no_se_marca_calificado(fdb, monkeypatch):
+    import season_results
+    monkeypatch.setattr(season_results, "db", fdb)
+
+    async def fake_grade(season):
+        return {"champion": None}
+
+    monkeypatch.setattr(bracket_points, "grade_bracket", fake_grade)
+    await season_results.apply_known_results()
+    assert "graded_at" not in await fdb.liguilla_results.find_one({"temporada": "Apertura 2026"})
