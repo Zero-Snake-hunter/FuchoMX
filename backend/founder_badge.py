@@ -5,7 +5,7 @@ temporada de FuchoMX.
 registró y nunca jugó no lo recibe. Es idempotente (un logro por usuario) y se aplica
 solo: una vez al arrancar tras el despliegue y otra justo antes del reinicio de puntos
 del cambio de temporada, para incluir a quien jugó entre tanto. Solo existe para la
-primera temporada: después del 31-dic-2026 ya no se otorga a nadie nuevo.
+primera temporada: al cerrarse ya no se otorga a nadie nuevo.
 """
 import logging
 from datetime import datetime
@@ -16,7 +16,8 @@ from database import db
 logger = logging.getLogger(__name__)
 
 FOUNDER_ID = "founder_2026"
-FIRST_SEASON_ENDS = datetime(2027, 1, 1, 6, 0)  # mismo corte que el cambio de temporada (UTC)
+from season_rollover import CLAUSURA_2027_START
+FIRST_SEASON_ENDS = CLAUSURA_2027_START  # el logro es solo de la primera temporada
 
 
 async def active_user_ids() -> set:

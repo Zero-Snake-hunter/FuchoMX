@@ -38,9 +38,18 @@ async def startup_check():
         logger.error(f"❌ Error fijando la temporada al arrancar: {exc}")
 
 
+# El Apertura 2026 terminó el 13-dic-2026 (final, Cruz Azul campeón): la temporada
+# nueva empieza ya, con los puntos en 0, y no hasta el 1-ene. Es un caso único; a
+# partir de ahí manda la regla de siempre (jul-dic Apertura, ene-jun Clausura).
+CLAUSURA_2027_START = datetime(2026, 12, 20, 0, 0)
+
+
 def season_for(now_utc: datetime) -> str:
     local = now_utc + MX_OFFSET
-    return f"{'Apertura' if local.month >= 7 else 'Clausura'} {local.year}"
+    season = f"{'Apertura' if local.month >= 7 else 'Clausura'} {local.year}"
+    if season == "Apertura 2026" and now_utc >= CLAUSURA_2027_START:
+        return "Clausura 2027"
+    return season
 
 
 async def _expected_season(now: datetime) -> str:
@@ -58,6 +67,11 @@ async def _archive_and_reset(old_season: str) -> dict:
             await award_founders(force=True)
         except Exception as exc:
             logger.error(f"❌ Canterano Fundador 2026 al cambiar de temporada: {exc}")
+        try:  # marcadores verificados: se corrigen ANTES de archivar los puntos
+            from season_results import apply_score_corrections
+            await apply_score_corrections()
+        except Exception as exc:
+            logger.error(f"❌ Corrección de marcadores al cerrar el Apertura: {exc}")
     users = await db.users.find(
         {"$or": [{"total_points": {"$ne": 0}}, {"fantasy_total_points": {"$ne": 0}}]},
         {"display_name": 1, "total_points": 1, "fantasy_total_points": 1},
