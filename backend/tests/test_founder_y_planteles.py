@@ -30,7 +30,7 @@ async def test_solo_activos_reciben_el_logro_y_una_sola_vez(fdb):
     await fdb.quiniela_selections.insert_one({"user_id": quiniela, "match_id": ObjectId()})
     await fdb.fantasy_lineups.insert_one({"fantasy_team_id": team, "jornada_id": ObjectId()})
     await fdb.users.insert_one({"_id": fantasma})
-    now = datetime(2026, 12, 20)
+    now = datetime(2026, 12, 19)
     assert (await founder_badge.award_founders(dry_run=True, now=now))["would_award"] == 2
     assert await fdb.user_achievements.count_documents({}) == 0          # el simulacro no escribe
     assert (await founder_badge.award_founders(now=now))["awarded"] == 2
@@ -42,7 +42,7 @@ async def test_solo_activos_reciben_el_logro_y_una_sola_vez(fdb):
 @pytest.mark.asyncio
 async def test_despues_del_corte_no_se_otorga_salvo_en_el_cambio_de_temporada(fdb):
     await fdb.quiniela_selections.insert_one({"user_id": ObjectId(), "match_id": ObjectId()})
-    late = datetime(2027, 1, 1, 7, 0)
+    late = datetime(2026, 12, 20, 7, 0)
     assert (await founder_badge.award_founders(now=late))["awarded"] == 0
     assert (await founder_badge.award_founders(now=late, force=True))["awarded"] == 1
 

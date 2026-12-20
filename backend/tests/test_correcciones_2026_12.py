@@ -199,7 +199,8 @@ def test_sin_campeon_definido_no_hay_puntos_de_campeon():
 
 def test_temporada_por_fecha():
     assert season_for(datetime(2026, 12, 19, 21, 0)) == "Apertura 2026"
-    assert season_for(datetime(2027, 1, 1, 5, 59)) == "Apertura 2026"   # todavía 31-dic en México
+    assert season_for(datetime(2026, 12, 19, 23, 59)) == "Apertura 2026"
+    assert season_for(datetime(2026, 12, 20, 0, 0)) == "Clausura 2027"   # el Apertura ya terminó: se cierra al desplegar
     assert season_for(datetime(2027, 1, 1, 6, 0)) == "Clausura 2027"
     assert season_for(datetime(2027, 6, 30, 12, 0)) == "Clausura 2027"
     assert season_for(datetime(2027, 7, 1, 6, 0)) == "Apertura 2027"
@@ -217,8 +218,8 @@ async def test_rollover_archiva_reinicia_una_sola_vez(fdb, monkeypatch):
     # primer arranque dentro de la misma temporada: no reinicia nada
     assert await season_rollover.ensure_current_season(datetime(2026, 12, 19, 21, 0)) is None
     assert (await fdb.users.find_one({"_id": a}))["total_points"] == 50
-    # llega el 1 de enero: archiva y reinicia
-    info = await season_rollover.ensure_current_season(datetime(2027, 1, 1, 7, 0))
+    # se cierra el Apertura: archiva y reinicia
+    info = await season_rollover.ensure_current_season(datetime(2026, 12, 20, 7, 0))
     assert info["from"] == "Apertura 2026" and info["to"] == "Clausura 2027" and info["archived"] == 2
     assert config.CURRENT_SEASON == "Clausura 2027"
     assert (await fdb.users.find_one({"_id": a}))["total_points"] == 0
@@ -226,7 +227,7 @@ async def test_rollover_archiva_reinicia_una_sola_vez(fdb, monkeypatch):
     assert arch["quiniela_points"] == 80 and arch["quiniela_rank"] == 1
     # puntos nuevos de la temporada nueva no se borran en la siguiente revisión
     await fdb.users.update_one({"_id": a}, {"$set": {"total_points": 3}})
-    assert await season_rollover.ensure_current_season(datetime(2027, 1, 2, 7, 0)) is None
+    assert await season_rollover.ensure_current_season(datetime(2026, 12, 21, 7, 0)) is None
     assert (await fdb.users.find_one({"_id": a}))["total_points"] == 3
     monkeypatch.setattr(config, "CURRENT_SEASON", "Apertura 2026")
 
@@ -491,3 +492,48 @@ async def test_a3_si_el_cuadro_no_reconoce_al_campeon_no_se_marca_calificado(fdb
     monkeypatch.setattr(bracket_points, "grade_bracket", fake_grade)
     await season_results.apply_known_results()
     assert "graded_at" not in await fdb.liguilla_results.find_one({"temporada": "Apertura 2026"})
+
+
+# ── Cierre del Apertura: marcador corregido y selector por temporada ─────────
+
+@pytest.mark.asyncio
+async def test_correccion_de_marcador_ajusta_la_quiniela_y_es_idempotente(fdb, monkeypatch):
+    import season_results
+    monkeypatch.setattr(season_results, "db", fdb)
+    gdl, caz = ObjectId(), ObjectId()
+    await fdb.teams.insert_many([{"_id": gdl, "short_name": "GDL"}, {"_id": caz, "short_name": "CAZ"}])
+    jid = (await fdb.jornadas.insert_one({"type": "liguilla", "phase": "final", "season": "Apertura 2026"})).inserted_id
+    mid = (await fdb.matches.insert_one({"jornada_id": jid, "leg": "vuelta", "home_team_id": gdl, "away_team_id": caz,
+                                         "home_score": 1, "away_score": 1, "status": "finished"})).inserted_id
+    u1, u2, u3 = ObjectId(), ObjectId(), ObjectId()
+    for u, pick in ((u1, "DRAW"), (u2, "HOME"), (u3, "AWAY")):
+        await fdb.users.insert_one({"_id": u, "total_points": 10})
+        await fdb.quiniela_selections.insert_one({"user_id": u, "match_id": mid, "jornada_id": jid, "selection": pick})
+    await fdb.points_log.insert_one({"user_id": u1, "jornada_id": jid, "source": "QUINIELA", "points": 3})
+    assert await season_results.apply_score_corrections() != []
+    assert await season_results.apply_score_corrections() == []                    # una sola vez
+    m = await fdb.matches.find_one({"_id": mid})
+    assert (m["home_score"], m["away_score"]) == (2, 1)
+    totals = {u: (await fdb.users.find_one({"_id": u}))["total_points"] for u in (u1, u2, u3)}
+    assert totals == {u1: 7, u2: 13, u3: 10}                                        # -3 / +3 / sin cambio
+    assert (await fdb.points_log.find_one({"user_id": u1, "source": "QUINIELA"}))["points"] == 0
+    assert (await fdb.points_log.find_one({"user_id": u2, "source": "QUINIELA"}))["points"] == 3
+
+
+@pytest.mark.asyncio
+async def test_selector_de_jornadas_solo_de_la_temporada_en_curso(fdb, monkeypatch):
+    from routers import quiniela
+    monkeypatch.setattr(quiniela, "db", fdb)
+    monkeypatch.setattr(config, "CURRENT_SEASON", "Clausura 2027")
+
+    async def comp():
+        return "liga_mx"
+    monkeypatch.setattr(quiniela, "get_active_competition", comp)
+    await fdb.jornadas.insert_many([
+        {"competition": "liga_mx", "week_number": 1, "season": "Apertura 2026"},
+        {"competition": "liga_mx", "week_number": 1, "season": "Clausura 2027"},
+        {"competition": "liga_mx", "week_number": 2, "season": "Clausura 2027"},
+    ])
+    out = await quiniela.list_quiniela_jornadas()
+    assert sorted(j["week_number"] for j in out["jornadas"]) == [1, 2]   # solo las del Clausura, sin J1 repetida
+    monkeypatch.setattr(config, "CURRENT_SEASON", "Apertura 2026")

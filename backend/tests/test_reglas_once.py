@@ -245,16 +245,21 @@ async def test_solo_cuentan_las_filas_de_365_cuando_existen(fdb):
 
 
 @pytest.mark.asyncio
-async def test_no_se_recalcula_el_apertura_sin_force(fdb):
+async def test_no_se_recalcula_el_apertura_sin_force(fdb, monkeypatch):
     from routers import admin
     old = (await fdb.jornadas.insert_one({"competition": "liga_mx", "week_number": 5})).inserted_id
     semis = (await fdb.jornadas.insert_one({"competition": "liga_mx", "type": "liguilla",
                                             "season": "Apertura 2026"})).inserted_id
+    import config
+    monkeypatch.setattr(config, "CURRENT_SEASON", "Clausura 2027")
     with pytest.raises(HTTPException) as exc:
         await admin.process_jornada_endpoint(str(old), current_user={})
     assert exc.value.status_code == 409
+    with pytest.raises(HTTPException):
+        await admin._guard_closed_season(str(semis), force=False)   # toda temporada cerrada, liguilla incluida
     await admin._guard_closed_season(str(old), force=True)
-    await admin._guard_closed_season(str(semis), force=False)
+    monkeypatch.setattr(config, "CURRENT_SEASON", "Apertura 2026")
+    await admin._guard_closed_season(str(old), force=False)          # la temporada en curso sí se puede
 
 
 @pytest.mark.asyncio
