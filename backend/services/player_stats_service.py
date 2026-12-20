@@ -313,6 +313,36 @@ async def _fetch_espn_player_stats(event_id: str) -> list[dict]:
     return players
 
 
+def _strip_accents(text: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", text)
+                   if unicodedata.category(c) != "Mn")
+
+
+async def _find_player_for_match(espn_name: str, match: dict):
+    """Busca al jugador solo en los dos equipos del partido, comparando el
+    nombre completo sin acentos (antes: $regex del primer nombre, sin escapar,
+    en toda la colección → jugador equivocado o error con caracteres raros)."""
+    target = _strip_accents(espn_name or "").lower().strip()
+    if not target:
+        return None
+    candidates = await db.players.find(
+        {"team_id": {"$in": [match["home_team_id"], match["away_team_id"]]}}
+    ).to_list(None)
+    exact = [c for c in candidates if _strip_accents(c.get("name", "")).lower().strip() == target]
+    if len(exact) == 1:
+        return exact[0]
+    parts = target.split()
+    if len(parts) >= 2:
+        first, last = parts[0], parts[-1]
+        loose = [c for c in candidates
+                 if last in _strip_accents(c.get("name", "")).lower().split()
+                 and _strip_accents(c.get("name", "")).lower().startswith(first[:1])]
+        if len(loose) == 1:
+            return loose[0]
+    return None
+
+
 def _normalize_team_name(name: str) -> str:
     MAPPING = {
         "Mazatlan FC":           "Mazatlán",
@@ -459,9 +489,7 @@ async def get_player_stats(jornada_id: str, db) -> dict:
                 continue  # skip unused players
 
             # Find player in DB by name (partial match)
-            player_doc = await db.players.find_one(
-                {"name": {"$regex": p["name"].split(" ")[0], "$options": "i"}}
-            )
+            player_doc = await _find_player_for_match(p["name"], match)
 
             bulk_docs.append({
                 "player_id":      player_doc["_id"] if player_doc else None,
@@ -473,6 +501,10 @@ async def get_player_stats(jornada_id: str, db) -> dict:
                 "minutes":        p["minutes"],
                 "goals":          p["goals"],
                 "assists":        p["assists"],
+                "yellow_card":    p["yellow_cards"],
+                "red_card":       p["red_cards"],
+                "own_goal":       p["own_goals"],
+                "man_of_the_match": p["is_mvp"],
                 "yellow_cards":   p["yellow_cards"],
                 "red_cards":      p["red_cards"],
                 "saves":          p["saves"],

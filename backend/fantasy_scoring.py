@@ -48,8 +48,59 @@ FANTASY_SCORING = {
 }
 
 
+_STAT_ALIASES = {
+    "yellow_card": ("yellow_card", "yellow_cards"),
+    "red_card": ("red_card", "red_cards"),
+    "own_goal": ("own_goal", "own_goals"),
+    "man_of_the_match": ("man_of_the_match", "is_mvp"),
+}
+
+
+def normalize_player_stats(stats: dict) -> dict:
+    """Unifica los nombres de campo de las distintas fuentes (365Scores, ESPN,
+    Mundial). Antes la ruta automática de ESPN guardaba plurales/is_mvp y el
+    cálculo leía singulares, por lo que tarjetas, autogoles y MVP valían 0."""
+    out = dict(stats)
+    for canonical, names in _STAT_ALIASES.items():
+        value = 0
+        for n in names:
+            v = stats.get(n)
+            if v:
+                value = v
+                break
+        out[canonical] = value
+    return out
+
+
+def derive_clean_sheet_fields(stats: dict, match: dict, team_id) -> dict:
+    """Si la fuente no trae portería a cero / goles recibidos (ESPN), se
+    derivan del marcador final y del equipo del jugador."""
+    if (not match or team_id is None or match.get("status") != "finished"
+            or match.get("home_score") is None or match.get("away_score") is None):
+        return stats
+    if "clean_sheet" in stats and "goals_conceded" in stats:
+        return stats
+    if team_id == match.get("home_team_id"):
+        conceded = match.get("away_score") or 0
+    elif team_id == match.get("away_team_id"):
+        conceded = match.get("home_score") or 0
+    else:
+        return stats
+    out = dict(stats)
+    # Un suplente que jugó pocos minutos no carga con todos los goles del partido.
+    if (stats.get("minutes") or 0) < 60:
+        conceded = 0
+        out.setdefault("goals_conceded", 0)
+        out.setdefault("clean_sheet", False)
+        return out
+    out.setdefault("goals_conceded", conceded)
+    out.setdefault("clean_sheet", conceded == 0)
+    return out
+
+
 def calculate_player_points(player_stats: dict, position: str) -> dict:
     """Calcula puntos fantasy de un jugador según sus estadísticas."""
+    player_stats = normalize_player_stats(player_stats)
     points = 0
     breakdown = {}
 
@@ -148,7 +199,7 @@ async def playable_player_stats(jornada_obj_id, database) -> list:
         {"jornada_id": jornada_obj_id, "closed_on_load": True}, {"_id": 1}
     ).to_list(100)
     closed_ids = {m["_id"] for m in closed}
-    stats = await database.player_match_stats.find({"jornada_id": jornada_obj_id}).to_list(5000)
+    stats = await database.player_match_stats.find({"jornada_id": jornada_obj_id}).to_list(None)
     stats = [s for s in stats if s.get("match_id") not in closed_ids]
     # Si la jornada ya tiene filas de 365Scores, las del proveedor anterior (que
     # podían asignarse a otro jugador) no se suman.
@@ -204,15 +255,27 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
     """Calcula puntos fantasy para todos los equipos de una jornada."""
     jornada_obj_id = ObjectId(jornada_id)
 
-    all_lineups = await db.fantasy_lineups.find({"jornada_id": jornada_obj_id}).to_list(1000)
+    all_lineups = await db.fantasy_lineups.find({"jornada_id": jornada_obj_id}).to_list(None)
 
     team_lineups: dict = {}
     for lineup in all_lineups:
         team_id = lineup["fantasy_team_id"]
         team_lineups.setdefault(team_id, []).append(lineup)
 
-    player_stats_map = group_stats_by_player(await playable_player_stats(jornada_obj_id, db))
-    matches = await db.matches.find({"jornada_id": jornada_obj_id}).to_list(100)
+    matches = await db.matches.find({"jornada_id": jornada_obj_id}).to_list(None)
+    match_by_id = {m["_id"]: m for m in matches}
+    player_team_cache: dict = {}
+    stats_rows = []
+    for stat in await playable_player_stats(jornada_obj_id, db):
+        pid = stat.get("player_id")
+        if pid is None:
+            continue
+        if pid not in player_team_cache:
+            pdoc = await db.players.find_one({"_id": pid}, {"team_id": 1})
+            player_team_cache[pid] = pdoc.get("team_id") if pdoc else None
+        stat = derive_clean_sheet_fields(stat, match_by_id.get(stat.get("match_id")), player_team_cache[pid])
+        stats_rows.append(stat)
+    player_stats_map = group_stats_by_player(stats_rows)
 
     team_results = []
 
@@ -228,14 +291,23 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
         players_breakdown = []
         dt_points = 0
 
+        seen_players: set = set()
+        dt_counted = False
         for item in lineup_items:
             if item.get("is_dt"):
+                if dt_counted:
+                    continue  # nunca más de un DT por equipo
+                dt_counted = True
                 dt_team_id = item.get("dt_team_id")
                 if dt_team_id:
                     dt_points = dt_points_for(matches, dt_team_id)
                     team_total_points += dt_points
             else:
                 player_id = item.get("player_id")
+                if player_id in seen_players:
+                    continue  # un jugador repetido no puntúa dos veces
+                if player_id:
+                    seen_players.add(player_id)
                 if player_id and player_id in player_stats_map:
                     rows = player_stats_map[player_id]
                     position = rows[0].get("position", "MED")
