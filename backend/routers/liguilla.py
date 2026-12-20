@@ -198,12 +198,23 @@ async def update_bracket_results(
     if data.champion:
         update_doc["champion"] = data.champion
 
+    temporada = data.temporada or config.CURRENT_SEASON
     await db.liguilla_results.update_one(
-        {"temporada": config.CURRENT_SEASON},
+        {"temporada": temporada},
         {"$set": update_doc},
         upsert=True
     )
-    return {"message": "Bracket actualizado", "data": update_doc}
+    return {"message": "Bracket actualizado", "temporada": temporada, "data": update_doc}
+
+
+@router.post("/admin/bracket/grade")
+async def grade_bracket_endpoint(temporada: str, current_user: dict = Depends(get_admin_user)):
+    """Califica (una sola vez por usuario y etapa) los brackets de una temporada.
+    Sirve para cerrar a mano una temporada que terminó antes de existir la
+    calificación automática (p. ej. Apertura 2026): primero captura el campeón
+    con /admin/bracket/update indicando `temporada`."""
+    from bracket_points import grade_bracket
+    return await grade_bracket(temporada)
 
 
 # ── Admin liguilla jornadas ───────────────────────────────────────────────────
