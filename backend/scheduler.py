@@ -12,7 +12,8 @@ from jornada_processor import _process_jornada_core, close_and_advance_jornada, 
 from liguilla_auto import run_liguilla_automation
 from match_state import awaiting_result, jornada_ready_to_close
 from mx_time import games_of_mx_today
-from seasons import is_superseded, jornada_season, last_finished_week, season_query, select_active_jornada
+from seasons import (is_superseded, jornada_season, last_finished_week, list_active_jornadas, season_query,
+                     select_active_jornada)
 from services.push_service import notify_jornada_open, notify_jornada_reminder
 from services.scores_service import (
     _fetch_365scores,
@@ -174,6 +175,24 @@ async def _process_claimed_liguilla_phase(jornada: dict):
 
 # ── Auto cierre/apertura de jornadas ───────────────────────────────────────────
 
+async def _tidy_active_jornadas(competition: str):
+    """Saneo de estados (antes lo hacía GET /jornadas/current): si hay varias jornadas activas de
+    la temporada en curso se queda la de start_date más reciente, y la activa que ya empezó pasa
+    de "upcoming" a "in_progress"."""
+    active = await list_active_jornadas(db, competition)
+    if len(active) > 1:
+        await db.jornadas.update_many({"_id": {"$in": [j["_id"] for j in active[1:]]}}, {"$set": {"is_active": False}})
+        logger.warning(
+            f"Múltiples jornadas activas para competition={competition}: "
+            f"week_numbers={[j.get('week_number') for j in active]}. "
+            f"Se mantuvo week_number={active[0].get('week_number')}, resto desactivado.")
+    if active:
+        top, now = active[0], datetime.utcnow()
+        start = top.get("start_date")
+        if top.get("status") == "upcoming" and isinstance(start, datetime) and start <= now:
+            await db.jornadas.update_one({"_id": top["_id"]}, {"$set": {"status": "in_progress"}})
+
+
 async def _auto_close_and_advance_jornada():
     """
     Revisa la jornada activa de temporada regular (excluye liguilla — esa
@@ -190,6 +209,7 @@ async def _auto_close_and_advance_jornada():
     ese fetch viene vacío y el resto del loop se salta por completo.
     """
     competition = await get_active_competition()
+    await _tidy_active_jornadas(competition)
     jornada = await select_active_jornada(
         db, competition, extra={"type": {"$ne": "liguilla"}}
     )

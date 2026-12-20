@@ -163,4 +163,19 @@ def test_regla_de_cierre_exige_jornada_empezada_y_con_partidos():
     done = [{"status": "finished"}]
     assert jornada_ready_to_close({"start_date": now - timedelta(days=1)}, done, now) is True
     assert jornada_ready_to_close({"start_date": now + timedelta(days=1)}, done, now) is False   # huérfanos
-    assert jornada_ready_to_close({"start_date": now - timedelta(days=1)}, [], now) is False
+    assert jornada_ready_to_close({"start_date": now - timedelta(days=1)}, [], now) is False     # sin vencer
+    assert jornada_ready_to_close({"start_date": now - timedelta(days=5), "end_date": now - timedelta(days=1)}, [], now) is True
+
+
+@pytest.mark.asyncio
+async def test_current_es_solo_lectura(fdb):
+    """La petición pública no cierra, procesa, activa ni cambia estados."""
+    jid, late, user = await _jornada(fdb, end_in_hours=-(24 * 4))
+    await fdb.matches.update_one({"_id": late}, {"$set": {"status": "postponed"}})
+    antes = [d async for d in fdb.jornadas.find({})]
+    res = await teams.get_current_jornada()
+    assert res["jornada"]["id"] == str(jid)                     # se sigue sirviendo hasta que el scheduler cierre
+    assert [d async for d in fdb.jornadas.find({})] == antes
+    assert await _points(fdb, user) == 0
+    await scheduler._auto_close_and_advance_jornada()           # el scheduler sí la cierra
+    assert (await fdb.jornadas.find_one({"_id": jid}))["is_active"] is False

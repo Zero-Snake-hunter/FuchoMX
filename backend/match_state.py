@@ -15,17 +15,17 @@ def jornada_ready_to_close(jornada: dict, matches: list, now: datetime | None = 
     - todos sus partidos terminaron, o
     - pasó su fecha de fin y los que faltan están pospuestos/cancelados, o
     - pasó el margen (PENDING_GRACE) tras la fecha de fin: lo pendiente se da por perdido.
-    Sin partidos o sin haber empezado, nunca (son partidos huérfanos de otra temporada)."""
+    Sin haber empezado, nunca (serían partidos huérfanos de otra temporada); sin partidos, solo si ya venció."""
     now = now or datetime.utcnow()
     start = jornada.get("start_date")
-    if not matches or not (isinstance(start, datetime) and start <= now):
+    if not (isinstance(start, datetime) and start <= now):
         return False
-    if all(m.get("status") == "finished" for m in matches):
+    if matches and all(m.get("status") == "finished" for m in matches):
         return True
     end = jornada.get("end_date")
     if not isinstance(end, datetime) or end >= now:
         return False
-    return all_settled(matches) or now - end >= PENDING_GRACE
+    return not matches or all_settled(matches) or now - end >= PENDING_GRACE
 
 
 def all_settled(matches: list) -> bool:

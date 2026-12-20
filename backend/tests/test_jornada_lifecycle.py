@@ -238,8 +238,11 @@ class TestJornadaCurrentAutoHeal:
             "processed": True,
         })
 
-        with patch("routers.teams.db", mongo_db), patch("database.db", mongo_db):
-            result = await get_current_jornada()
+        import scheduler
+        with patch("routers.teams.db", mongo_db), patch("database.db", mongo_db), \
+                patch("scheduler.db", mongo_db):
+            await scheduler._tidy_active_jornadas(comp)      # el saneo lo hace el scheduler
+            result = await get_current_jornada()             # la petición solo lee
 
         assert result["jornada"] is not None
         assert result["jornada"]["week_number"] == 8, \
