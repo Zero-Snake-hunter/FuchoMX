@@ -50,8 +50,18 @@ async def apply_known_results(now: datetime | None = None) -> list:
                 upsert=True,
             )
             logger.info(f"🏆 Campeón {season} definido automáticamente: {info['champion']} ({info['detail']})")
+        elif res["champion"] != info["champion"]:
+            # Un campeón capturado a mano que no coincide con el resultado verificado:
+            # no se califica con un valor dudoso (podría premiar a quien no acertó).
+            logger.warning(f"⚠️ {season}: el campeón guardado ({res['champion']!r}) no coincide con el "
+                           f"verificado ({info['champion']!r}); no se califica el bracket. Revisar en admin.")
+            continue
         if not res.get("graded_at"):
             result = await grade_bracket(season)
+            if result.get("champion") != info["champion"]:
+                logger.warning(f"⚠️ Bracket {season} no se marcó como calificado: el cuadro no reconoce al "
+                               f"campeón {info['champion']!r} ({result}). Se reintenta en el siguiente ciclo.")
+                continue
             await db.liguilla_results.update_one({"temporada": season}, {"$set": {"graded_at": datetime.utcnow()}})
             logger.info(f"🏆 Bracket {season} calificado: {result}")
             done.append((season, result))
@@ -104,6 +114,7 @@ async def auto_resolve_champion(season: str | None = None) -> str | None:
         upsert=True,
     )
     logger.info(f"🏆 Campeón {season} por penales (feed): {champion}")
-    await grade_bracket(season)
-    await db.liguilla_results.update_one({"temporada": season}, {"$set": {"graded_at": datetime.utcnow()}})
+    result = await grade_bracket(season)
+    if result.get("champion") == champion:
+        await db.liguilla_results.update_one({"temporada": season}, {"$set": {"graded_at": datetime.utcnow()}})
     return champion
