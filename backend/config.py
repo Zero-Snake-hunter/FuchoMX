@@ -17,7 +17,13 @@ SECRET_KEY = os.environ.get('JWT_SECRET', '')
 if not SECRET_KEY.strip() or SECRET_KEY == _JWT_SECRET_PLACEHOLDER:
     raise RuntimeError("JWT_SECRET no está configurado: define la variable de entorno antes de arrancar.")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 días
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 días (antes 30)
+
+# Vistas previas de Cloudflare Pages permitidas por CORS: solo las del proyecto propio, no cualquier *.pages.dev.
+# El nombre del proyecto puede cambiarse con la variable CORS_PAGES_PROJECT (el dominio fucho.com.mx ya está permitido aparte).
+import re as _re
+CORS_PAGES_PROJECT = _re.sub(r"[^a-z0-9-]", "", os.environ.get("CORS_PAGES_PROJECT", "fuchomx").lower()) or "fuchomx"
+CORS_PAGES_REGEX = rf"https://([a-z0-9-]+\.)?{_re.escape(CORS_PAGES_PROJECT)}\.pages\.dev"
 
 ADMIN_EMAIL = "contacto@distrito.digital"
 

@@ -1,10 +1,11 @@
 import html
 import logging
+import hashlib
 import secrets
 from datetime import datetime, timedelta
 
 import resend
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from achievements import award_achievement
 from auth_utils import create_access_token, hash_password, verify_password
@@ -30,7 +31,9 @@ router = APIRouter(prefix="/auth")
 
 
 @router.post("/register", response_model=TokenResponse)
-async def register(user_data: UserRegister):
+async def register(user_data: UserRegister, request: Request):
+    await rate_limit.hit_and_check(
+        f"register-ip:{rate_limit.client_ip(request)}", rate_limit.REGISTER_IP_MAX, rate_limit.REGISTER_IP_WINDOW_MINUTES)
     existing_user = await db.users.find_one({"email": user_data.email})
     if existing_user:
         raise HTTPException(
@@ -67,7 +70,9 @@ async def register(user_data: UserRegister):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(credentials: UserLogin):
+async def login(credentials: UserLogin, request: Request):
+    await rate_limit.hit_and_check(
+        f"login-ip:{rate_limit.client_ip(request)}", rate_limit.LOGIN_IP_MAX, rate_limit.LOGIN_WINDOW_MINUTES)
     rl_key = f"login:{credentials.email.lower()}"
     await rate_limit.hit_and_check(rl_key, rate_limit.LOGIN_MAX_FAILURES, rate_limit.LOGIN_WINDOW_MINUTES)
 
@@ -124,8 +129,14 @@ def _recovery_email_html(display_name: str, reset_link: str) -> str:
     """
 
 
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 @router.post("/recover-password")
-async def recover_password(request: RecoverPasswordRequest):
+async def recover_password(request: RecoverPasswordRequest, http_request: Request):
+    await rate_limit.hit_and_check(
+        f"recover-ip:{rate_limit.client_ip(http_request)}", 10, rate_limit.RECOVER_WINDOW_MINUTES)
     _response = {"message": "Si el correo existe, recibirás instrucciones para recuperar tu contraseña"}
     rl_key = f"recover:{request.email.lower()}"
     await rate_limit.hit_and_check(rl_key, rate_limit.RECOVER_MAX_REQUESTS, rate_limit.RECOVER_WINDOW_MINUTES)
@@ -136,9 +147,11 @@ async def recover_password(request: RecoverPasswordRequest):
 
     token = secrets.token_urlsafe(32)
     expires = datetime.utcnow() + timedelta(hours=1)
+    # En la base solo se guarda el hash del token: quien lea la colección no puede usarlo.
     await db.users.update_one(
         {"_id": user["_id"]},
-        {"$set": {"password_reset_token": token, "password_reset_expires": expires}},
+        {"$set": {"password_reset_token_hash": _hash_token(token), "password_reset_expires": expires},
+         "$unset": {"password_reset_token": ""}},
     )
 
     reset_link = f"{FRONTEND_URL}/reset-password?token={token}"
@@ -159,7 +172,7 @@ async def recover_password(request: RecoverPasswordRequest):
 
 @router.post("/reset-password")
 async def reset_password(request: ResetPasswordRequest):
-    user = await db.users.find_one({"password_reset_token": request.token})
+    user = await db.users.find_one({"password_reset_token_hash": _hash_token(request.token)})
     if not user:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Token inválido o expirado")
     if datetime.utcnow() > user.get("password_reset_expires", datetime.min):
@@ -168,8 +181,8 @@ async def reset_password(request: ResetPasswordRequest):
     await db.users.update_one(
         {"_id": user["_id"]},
         {
-            "$set": {"password_hash": hash_password(request.new_password)},
-            "$unset": {"password_reset_token": "", "password_reset_expires": ""},
+            "$set": {"password_hash": hash_password(request.new_password), "password_changed_at": datetime.utcnow()},
+            "$unset": {"password_reset_token": "", "password_reset_token_hash": "", "password_reset_expires": ""},
         },
     )
     # Quien recupera su cuenta no debe seguir bloqueado por fallos anteriores.

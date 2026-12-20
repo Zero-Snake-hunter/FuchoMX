@@ -16,10 +16,22 @@ COLLECTION = "auth_rate_limits"
 # Debe ser >= a la ventana más larga que se use (recover: 60 min).
 TTL_SECONDS = 3600
 
-LOGIN_MAX_FAILURES = 10
+LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_MINUTES = 15
 RECOVER_MAX_REQUESTS = 3
 RECOVER_WINDOW_MINUTES = 60
+# Por IP (además de por correo): frena a quien prueba muchos correos desde un mismo lugar.
+LOGIN_IP_MAX = 30
+REGISTER_IP_MAX = 10
+REGISTER_IP_WINDOW_MINUTES = 60
+
+
+def client_ip(request) -> str:
+    """IP del cliente detrás del proxy de Render (X-Forwarded-For)."""
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()[:64]
+    return (request.client.host if request.client else "unknown")[:64]
 
 
 async def ensure_indexes() -> None:

@@ -4,7 +4,7 @@ from bson import ObjectId
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from auth_utils import decode_token
+from auth_utils import decode_token, token_revoked
 from database import db
 
 security = HTTPBearer()
@@ -27,6 +27,8 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuario no encontrado"
         )
+    if token_revoked(user, payload):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión cerrada: inicia sesión de nuevo")
     return user
 
 
@@ -40,7 +42,8 @@ async def get_optional_user(
         user_id = payload.get("sub")
         if not user_id:
             return None
-        return await db.users.find_one({"_id": ObjectId(user_id)})
+        user = await db.users.find_one({"_id": ObjectId(user_id)})
+        return None if user and token_revoked(user, payload) else user
     except Exception:
         return None
 
