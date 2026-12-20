@@ -13,6 +13,9 @@ from database import db, get_active_competition
 logger = logging.getLogger(__name__)
 
 POINTS = {"cuartos": 5, "semis": 10, "campeon": 25}
+# Equipos que avanzan en cada etapa: una etapa solo se abona cuando está completa,
+# para que los aciertos que se definen después no se pierdan.
+STAGE_SIZE = {"cuartos": 4, "semis": 2, "campeon": 1}
 
 
 def actual_results(rounds: dict) -> dict:
@@ -31,9 +34,16 @@ def actual_results(rounds: dict) -> dict:
 def score_prediction(pred: dict, actual: dict) -> dict:
     """Puntos por etapa. Se compara por conjuntos: no importa en qué casilla
     del cuadro puso el usuario cada equipo, sino si ese equipo avanzó."""
+    def first_unique(values, limit):
+        out: list = []
+        for x in values or []:
+            if str(x) not in out:
+                out.append(str(x))
+        return set(out[:limit])  # nunca más picks de los que tiene la etapa
+
     picks = {
-        "cuartos": {str(x) for x in (pred.get("cuartos_picks") or [])},
-        "semis": {str(x) for x in (pred.get("semis_picks") or [])},
+        "cuartos": first_unique(pred.get("cuartos_picks"), STAGE_SIZE["cuartos"]),
+        "semis": first_unique(pred.get("semis_picks"), STAGE_SIZE["semis"]),
         "campeon": {str(pred["champion"])} if pred.get("champion") else set(),
     }
     return {stage: len(picks[stage] & {str(i) for i in actual[stage]}) * POINTS[stage] for stage in POINTS}
@@ -56,7 +66,7 @@ async def grade_bracket(season: str | None = None) -> dict:
         users += 1
         scored = score_prediction(pred, actual)
         for stage, points in scored.items():
-            if points <= 0 or not actual[stage]:
+            if points <= 0 or len(actual[stage]) < STAGE_SIZE[stage]:
                 continue
             key = {"user_id": pred["user_id"], "source": "BRACKET", "temporada": season, "stage": stage}
             if await db.points_log.find_one(key):
@@ -78,4 +88,5 @@ async def grade_bracket(season: str | None = None) -> dict:
     if pending_champion:
         logger.warning(f"Bracket {season}: final terminada sin campeón definido (empate global); "
                        "falta el ganador de penales (POST /admin/bracket/update)")
-    return {"season": season, "predictions": users, "awards": awarded, "champion_pending": pending_champion}
+    return {"season": season, "predictions": users, "awards": awarded, "champion_pending": pending_champion,
+            "champion": (rounds.get("champion") or {}).get("short_name")}
