@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 import config
 from database import db, get_active_competition
 from dependencies import get_current_user
-from jornada_processor import _process_jornada_core
+from jornada_processor import _process_jornada_core, processing_busy
 from match_state import SETTLED_STATUSES
 from seasons import is_superseded, last_finished_week, list_active_jornadas, next_week_query, season_query
 
@@ -36,15 +36,18 @@ async def compute_standings(competition: str) -> list[dict]:
     """
     teams = await db.teams.find({"competition": competition}).to_list(30)
 
-    jornadas = await db.jornadas.find({
-        "competition": competition, "type": {"$ne": "liguilla"},
-    }).to_list(25)
+    import config as _config
+    from seasons import season_query as _season_query
+    jornadas = await db.jornadas.find({"$and": [
+        {"competition": competition, "type": {"$ne": "liguilla"}},
+        _season_query(_config.CURRENT_SEASON) if competition == "liga_mx" else {},
+    ]}).to_list(None)
     jornada_ids = [j["_id"] for j in jornadas]
 
     matches = await db.matches.find({
         "jornada_id": {"$in": jornada_ids}, "status": "finished",
         "home_score": {"$ne": None}, "away_score": {"$ne": None},
-    }).to_list(500)
+    }).to_list(None)
 
     table = {
         t["_id"]: {
@@ -166,7 +169,8 @@ async def get_current_jornada():
         # El último partido suele acabar después de end_date (noche en México =
         # día siguiente en UTC): no se cierra con partidos pendientes.
         logger.info(f"Jornada {jornada.get('week_number')} vencida con partidos pendientes; se mantiene.")
-    elif jornada and jornada.get("end_date") and jornada["end_date"] < now:
+    elif (jornada and jornada.get("end_date") and jornada["end_date"] < now
+          and not await processing_busy(str(jornada["_id"]))):
         logger.info(f"Jornada {jornada['week_number']} expirada. Transitando...")
         if not jornada.get("processed", False):
             try:
@@ -255,7 +259,8 @@ async def get_current_jornada():
         end_date_passed = jornada.get("end_date") and jornada["end_date"] < now
 
         is_liguilla = jornada.get("type") == "liguilla"  # se cierra solo con _process_liguilla_phase
-        if total_count > 0 and finished_count == total_count and end_date_passed and not is_liguilla:
+        if (total_count > 0 and finished_count == total_count and end_date_passed and not is_liguilla
+                and not await processing_busy(str(jornada["_id"]))):
             logger.info(
                 f"Jornada {jornada['week_number']}: todos {total_count} partidos finalizados "
                 f"y fecha fin pasada. Avanzando automáticamente..."

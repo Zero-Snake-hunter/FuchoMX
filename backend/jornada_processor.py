@@ -21,9 +21,43 @@ logger = logging.getLogger(__name__)
 _process_lock = asyncio.Lock()
 
 
+LOCK_TTL = timedelta(minutes=15)
+
+
+async def _claim_db_lock(jornada_id: str) -> bool:
+    """Candado en Mongo (además del asyncio): sirve aunque haya varios procesos o
+    instancias del backend. Expira solo, por si un proceso muere a la mitad."""
+    now = datetime.utcnow()
+    try:
+        await db.processing_locks.update_one(
+            {"_id": jornada_id, "expires_at": {"$lt": now}},
+            {"$set": {"expires_at": now + LOCK_TTL, "claimed_at": now}},
+            upsert=True,
+        )
+        return True
+    except Exception as exc:  # DuplicateKeyError: otro proceso lo tiene y no ha expirado
+        if "duplicate" in str(exc).lower() or "E11000" in str(exc):
+            return False
+        raise
+
+
+async def processing_busy(jornada_id: str) -> bool:
+    """True si otra instancia está procesando la jornada ahora mismo."""
+    lock = await db.processing_locks.find_one({"_id": str(jornada_id)})
+    return bool(lock and lock.get("expires_at") and lock["expires_at"] > datetime.utcnow())
+
+
 async def _process_jornada_core(jornada_id: str) -> dict:
     async with _process_lock:
-        return await _process_jornada_unlocked(jornada_id)
+        if not await _claim_db_lock(jornada_id):
+            logger.info(f"⏭️ Jornada {jornada_id} ya la está procesando otra instancia")
+            return {"jornada_id": jornada_id, "skipped": "en proceso por otra instancia", "complete": False}
+        try:
+            return await _process_jornada_unlocked(jornada_id)
+        finally:
+            await db.processing_locks.update_one(
+                {"_id": jornada_id}, {"$set": {"expires_at": datetime.utcnow() - timedelta(seconds=1)}}
+            )
 
 
 async def _process_jornada_unlocked(jornada_id: str) -> dict:
@@ -80,7 +114,7 @@ async def _process_jornada_unlocked(jornada_id: str) -> dict:
 
             all_selections = await db.quiniela_selections.find(
                 {"jornada_id": jornada_obj_id}
-            ).to_list(10000)
+            ).to_list(None)
 
             user_sels: dict = {}
             for sel in all_selections:
@@ -201,7 +235,11 @@ async def close_and_advance_jornada(jornada_oid: ObjectId, reminder_hours: int =
         return {"error": "Jornada no encontrada"}
 
     if not jornada.get("processed", False):
-        await _process_jornada_core(str(jornada_oid))
+        processed = await _process_jornada_core(str(jornada_oid))
+        if processed.get("skipped"):
+            # Otra instancia la está procesando: NO se cierra ni se avanza (si no,
+            # la jornada quedaría cerrada sin puntos). El siguiente ciclo reintenta.
+            return {"skipped": True, "reason": processed["skipped"]}
 
     current_week = jornada["week_number"]
     competition = jornada.get("competition", "liga_mx")
