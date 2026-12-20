@@ -10,7 +10,7 @@ from database import client, db, get_active_competition
 from fantasy_scoring import calculate_fantasy_points
 from jornada_processor import _process_jornada_core, close_and_advance_jornada, recheck_once_stats
 from liguilla_auto import run_liguilla_automation
-from match_state import awaiting_result
+from match_state import awaiting_result, jornada_ready_to_close
 from mx_time import games_of_mx_today
 from seasons import is_superseded, jornada_season, last_finished_week, season_query, select_active_jornada
 from services.push_service import notify_jornada_open, notify_jornada_reminder
@@ -211,9 +211,9 @@ async def _auto_close_and_advance_jornada():
         # jornada real ya jugada. Causa raíz de J3-J12 penalizadas por
         # error cuando el auto-cierre las cerró en cascada antes de que
         # deep-clean-jornadas les quitara esos matches viejos.
-        start_date = jornada.get("start_date")
-        started = isinstance(start_date, datetime) and start_date <= datetime.utcnow()
-        if matches and started and all(m.get("status") == "finished" for m in matches):
+        # Además de "todos terminaron", cierra los vencidos con partidos pospuestos/cancelados
+        # o que pasaron el margen de 3 días (antes lo hacía GET /jornadas/current).
+        if jornada_ready_to_close(jornada, matches):
             result = await close_and_advance_jornada(jornada["_id"])
             if result.get("skipped") or result.get("error"):
                 logger.info(f"⏭️ Cierre aplazado: {result}")

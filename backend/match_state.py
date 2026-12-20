@@ -1,9 +1,31 @@
 """Cuándo un partido deja de admitir picks y alineaciones."""
-from datetime import datetime
+from datetime import datetime, timedelta
 
 CLOSED_STATUSES = ("live", "finished")
 # Estados con los que un partido ya no detiene el cierre de su jornada.
 SETTLED_STATUSES = ("finished", "cancelled", "postponed")
+
+
+# Margen tras end_date durante el que una jornada con partidos pendientes no se cierra.
+PENDING_GRACE = timedelta(days=3)
+
+
+def jornada_ready_to_close(jornada: dict, matches: list, now: datetime | None = None) -> bool:
+    """Una jornada regular ya empezada se cierra cuando:
+    - todos sus partidos terminaron, o
+    - pasó su fecha de fin y los que faltan están pospuestos/cancelados, o
+    - pasó el margen (PENDING_GRACE) tras la fecha de fin: lo pendiente se da por perdido.
+    Sin partidos o sin haber empezado, nunca (son partidos huérfanos de otra temporada)."""
+    now = now or datetime.utcnow()
+    start = jornada.get("start_date")
+    if not matches or not (isinstance(start, datetime) and start <= now):
+        return False
+    if all(m.get("status") == "finished" for m in matches):
+        return True
+    end = jornada.get("end_date")
+    if not isinstance(end, datetime) or end >= now:
+        return False
+    return all_settled(matches) or now - end >= PENDING_GRACE
 
 
 def all_settled(matches: list) -> bool:
