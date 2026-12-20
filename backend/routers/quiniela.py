@@ -153,9 +153,13 @@ async def list_quiniela_jornadas():
     ver picks/resultados de jornadas anteriores sin salir de esa pantalla.
     """
     competition = await get_active_competition()
-    jornadas = await db.jornadas.find(
-        {"competition": competition, "type": {"$ne": "liguilla"}, "hidden": {"$ne": True}}
-    ).sort("week_number", 1).to_list(100)
+    from seasons import season_query
+    import config
+    # Solo la temporada en curso: si no, desde el cambio de temporada saldrían J1-J17 repetidas.
+    jornadas = await db.jornadas.find({"$and": [
+        {"competition": competition, "type": {"$ne": "liguilla"}, "hidden": {"$ne": True}},
+        season_query(config.CURRENT_SEASON),
+    ]}).sort("week_number", 1).to_list(100)
 
     return {
         "jornadas": [
