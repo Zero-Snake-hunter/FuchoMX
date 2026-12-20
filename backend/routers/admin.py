@@ -1099,3 +1099,21 @@ async def debug_points_log(user_id: str, current_user: dict = Depends(get_admin_
         "points_log_sum_all_sources": total_all_sources,
         "entries": entries,
     }
+
+
+@router.post("/admin/rosters/sync-365")
+async def sync_rosters_365(apply: bool = False, team: str | None = None,
+                           current_user: dict = Depends(get_admin_user)):
+    """Planteles desde 365Scores. Sin `apply=true` solo informa qué haría (altas,
+    cambios, vinculados, a revisar, ya no están). Nunca borra jugadores: los que ya
+    no están en el plantel se ocultan (`in_squad: false`). `team` = siglas (ej. ATE)."""
+    from roster_sync import sync_rosters
+    return await sync_rosters(apply=apply, only=team)
+
+
+@router.post("/admin/achievements/founder-2026")
+async def founder_badge_endpoint(dry_run: bool = True, current_user: dict = Depends(get_admin_user)):
+    """Canterano Fundador 2026. Corre solo al arrancar y al cambiar de temporada;
+    este endpoint sirve para ver cuántos lo recibirían (dry_run, por defecto) o forzarlo."""
+    from founder_badge import award_founders
+    return await award_founders(dry_run=dry_run)

@@ -156,7 +156,7 @@ async def get_players(
     team_name: Optional[str] = None
 ):
     competition = await get_active_competition()
-    query: dict = {"competition": competition}
+    query: dict = {"competition": competition, "in_squad": {"$ne": False}}
 
     if position:
         query["position"] = position
