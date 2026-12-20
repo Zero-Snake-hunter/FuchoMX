@@ -12,7 +12,7 @@ import { SPONSORS } from '../config/sponsors';
 
 const FREE_PERKS = [
   { icon: '📝', text: 'Quiniela tradicional',           sub: 'Todas las jornadas de Liga MX' },
-  { icon: '⚽', text: 'FuchoOnce',                      sub: 'Formación 4-4-2 con jugadores reales' },
+  { icon: '⚽', text: 'FuchoOnce',                      sub: 'Formación 4-3-3 con jugadores reales' },
   { icon: '🏟️', text: 'Crea ligas ilimitadas',          sub: 'Hasta 25 amigos por liga' },
   { icon: '🤝', text: 'Únete a ligas ilimitadas',       sub: 'Sin límite de ligas ajenas' },
   { icon: '🔀', text: 'Quiniela y ONCE en una liga',    sub: 'Ambos modos disponibles' },

@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from achievements import award_achievement
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
+import config
 from database import db, get_active_competition
+from once_ranking import season_jornada_ids, season_totals, visible_adjustments
 from dependencies import get_current_user
 from models import CreateLeagueRequest, JoinLeagueRequest, MAX_MEMBERS_FREE
 
@@ -32,7 +34,7 @@ def _visible_display_name(user: dict) -> str:
 # Fuentes de points_log que cuentan como "puntos de quiniela" — el acierto
 # normal (3 pts c/u), la penalización por no seleccionar, y el bonus de
 # nuevo usuario. Ver scoring_penalties.py.
-QUINIELA_POINT_SOURCES = ["QUINIELA", "QUINIELA_PENALIZACION", "QUINIELA_BONUS_NUEVO"]
+QUINIELA_POINT_SOURCES = ["QUINIELA", "QUINIELA_PENALIZACION", "QUINIELA_BONUS_NUEVO", "QUINIELA_INICIO"]
 
 # El Apertura 2026 empieza a contar para el ranking desde J3 — J1/J2 y
 # cualquier dato de World Cup 2026 no cuentan. Cuando arranque el próximo
@@ -109,7 +111,7 @@ async def _compute_quiniela_ranking_points(user_ids: list) -> dict:
             result[uid]["total_points"] += p.get("points", 0)
             if p.get("source") == "QUINIELA":
                 result[uid]["aciertos"] += p.get("points", 0) // 3
-        if previous_week is not None and week == previous_week:
+        if previous_week is not None and week == previous_week and p.get("source") != "QUINIELA_INICIO":
             result[uid]["jornada_anterior_points"] += p.get("points", 0)
 
     return result
@@ -313,6 +315,7 @@ async def get_league_jornada_rankings(
     rankings = []
 
     if mode == "fantasy":
+        adjustments = await visible_adjustments([jornada_obj_id], ["ONCE_PENALIZACION", "ONCE_BONUS_NUEVO"])
         for user_id in member_user_ids:
             user = await db.users.find_one({"_id": user_id})
             fantasy_team = await db.fantasy_teams.find_one({"user_id": user_id})
@@ -325,7 +328,8 @@ async def get_league_jornada_rankings(
                     "user_id": str(user_id),
                     "display_name": _visible_display_name(user) if user else "Unknown",
                     "team_name": fantasy_team["name"],
-                    "jornada_points": points_log["total_points"] if points_log else 0,
+                    "jornada_points": (points_log["total_points"] if points_log else 0)
+                    + adjustments.get(user_id, 0),
                     "players_breakdown": points_log.get("players_breakdown", []) if points_log else []
                 })
     else:
@@ -384,6 +388,11 @@ async def get_unified_league_details(
             [m["user_id"] for m in memberships]
         )
 
+    once_totals: dict = {}
+    if mode == "fantasy":
+        competition = await get_active_competition()
+        once_totals, _ = await season_totals(await season_jornada_ids(competition, config.CURRENT_SEASON))
+
     for membership in memberships:
         user = await db.users.find_one({"_id": membership["user_id"]})
         if user:
@@ -395,13 +404,8 @@ async def get_unified_league_details(
             if mode == "fantasy":
                 fantasy_team = await db.fantasy_teams.find_one({"user_id": user["_id"]})
                 if fantasy_team:
-                    pipeline = [
-                        {"$match": {"user_id": user["_id"]}},
-                        {"$group": {"_id": None, "total": {"$sum": "$total_points"}}}
-                    ]
-                    result = await db.fantasy_points_log.aggregate(pipeline).to_list(1)
                     member_data["team_name"] = fantasy_team["name"]
-                    member_data["total_points"] = result[0]["total"] if result else 0
+                    member_data["total_points"] = once_totals.get(user["_id"], 0)
                 else:
                     member_data["team_name"] = "Sin equipo"
                     member_data["total_points"] = 0

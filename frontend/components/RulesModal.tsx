@@ -12,6 +12,11 @@ interface RulesModalProps {
 
 const RED = '#E63946';
 
+const NEW_PLAYERS =
+  'Jugadores nuevos: en el Apertura 2026, si quedas último en alguna de tus primeras 3 jornadas, ' +
+  'subes a 3 puntos arriba del último. Desde el Clausura 2027, quien entra con el torneo empezado ' +
+  'inicia 3 puntos abajo del último de la tabla.';
+
 function Rule({ icon, children }: { icon: string; children: React.ReactNode }) {
   return (
     <View style={s.ruleRow}>
@@ -66,6 +71,14 @@ export function RulesModal({ visible, onClose, initialTab = 'quiniela' }: RulesM
                 <Rule icon="🔮">
                   Predice el resultado de cada partido de la jornada: Local, Empate o Visitante.
                 </Rule>
+                <Rule icon="🔒">
+                  Cada partido se cierra a su hora de inicio. Antes puedes cambiar tu elección; ya
+                  iniciado, no.
+                </Rule>
+                <Rule icon="🏆">
+                  <Text style={s.bold}>Liguilla:</Text> la ida y la vuelta son partidos distintos:
+                  eliges en cada uno y cada acierto suma.
+                </Rule>
 
                 <SectionTitle>Reglas de puntos</SectionTitle>
                 <Rule icon="✅">
@@ -74,37 +87,45 @@ export function RulesModal({ visible, onClose, initialTab = 'quiniela' }: RulesM
                 <Rule icon="⛔">
                   <Text style={s.bold}>Sin selección al cierre:</Text> -1 punto por partido sin elegir.
                 </Rule>
-                <Rule icon="🎁">
-                  <Text style={s.bold}>Bonus nuevos usuarios:</Text> en tus primeras 3 jornadas, si quedas
-                  último recibes puntos extra para quedar 3 lugares arriba.
-                </Rule>
+                <Rule icon="🎁">{NEW_PLAYERS}</Rule>
               </>
             ) : (
               <>
                 <SectionTitle>¿Cómo se juega?</SectionTitle>
                 <Rule icon="🎽">
-                  Arma tu equipo de 11 jugadores reales de Liga MX. Elige un DT. Ganas puntos según su
-                  desempeño real en cada partido.
+                  Arma tu once en formación 4-3-3 con jugadores reales de Liga MX y elige un DT. Ganas
+                  puntos según su desempeño en cada partido.
+                </Rule>
+                <Rule icon="🔒">
+                  El once se cierra cuando inicia el primer partido de la jornada. Una vez enviado no se
+                  modifica.
+                </Rule>
+                <Rule icon="🏆">
+                  <Text style={s.bold}>Liguilla:</Text> una sola alineación para ida y vuelta, solo con
+                  jugadores y DT de los equipos de la ronda. Se cierra al iniciar la ida y suman los dos
+                  partidos.
                 </Rule>
 
                 <SectionTitle>Reglas de puntos</SectionTitle>
                 <Rule icon="⏱️">Jugar 60+ minutos: +2 pts · Jugar menos de 60: +1 pt</Rule>
                 <Rule icon="⚽">Gol: DEL +4 · MED +5 · DEF +6 · POR +6</Rule>
                 <Rule icon="🎯">Asistencia: +3 pts</Rule>
-                <Rule icon="🧤">Portería a cero (POR/DEF): +4 a +5 pts</Rule>
-                <Rule icon="🥅">Cada 2 goles recibidos (POR/DEF): -1 pt</Rule>
+                <Rule icon="🧤">Sin recibir gol jugando 60+ minutos: POR +5 · DEF +4</Rule>
+                <Rule icon="🥅">Cada 2 goles recibidos en la cancha (POR/DEF): -1 pt</Rule>
+                <Rule icon="🙌">Portero con 4 o más atajadas: +1 pt</Rule>
                 <Rule icon="🟨">Tarjeta amarilla: -1 pt · 🟥 Tarjeta roja: -3 pts</Rule>
-                <Rule icon="🧤">Penalti atajado: +5 pts · Penalti fallado: -3 pts</Rule>
-                <Rule icon="😬">Autogol: -2 pts</Rule>
-                <Rule icon="⭐">Jugador del partido: +2 pts · Doblete: +1 pt · Hat-trick: +2 pts</Rule>
-                <Rule icon="👔">DT: equipo gana +2 pts · empata +1 pt · pierde 0 pts</Rule>
+                <Rule icon="🧤">Penalti atajado: +5 pts · Penalti fallado: -3 pts · La prórroga cuenta; las tandas no</Rule>
+                <Rule icon="😬">Autogol: -3 pts</Rule>
+                <Rule icon="⭐">
+                  Jugador del partido (la mejor calificación del partido): +2 pts · Doblete: +1 pt ·
+                  Hat-trick: +2 pts
+                </Rule>
+                <Rule icon="👔">DT, por cada partido: gana +2 pts · empata +1 pt · pierde 0 pts</Rule>
                 <Rule icon="🚫">
-                  <Text style={s.bold}>Sin alineación al cierre:</Text> -5 puntos.
+                  <Text style={s.bold}>Sin alineación al cierre:</Text> -5 puntos (en liguilla, una vez
+                  por ronda).
                 </Rule>
-                <Rule icon="🎁">
-                  <Text style={s.bold}>Bonus nuevos usuarios:</Text> mismo sistema que Quiniela — en tus
-                  primeras 3 jornadas, si quedas último recibes puntos extra para quedar 3 lugares arriba.
-                </Rule>
+                <Rule icon="🎁">{NEW_PLAYERS}</Rule>
               </>
             )}
           </ScrollView>

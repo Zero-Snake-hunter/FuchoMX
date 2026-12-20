@@ -33,7 +33,7 @@ FANTASY_SCORING = {
     "red_card": -3,
     "penalty_saved": 5,
     "penalty_missed": -3,
-    "own_goal": -2,
+    "own_goal": -3,
     "bonuses": {
         "man_of_the_match": 2,
         "brace": 1,          # 2 goles
@@ -149,7 +149,55 @@ async def playable_player_stats(jornada_obj_id, database) -> list:
     ).to_list(100)
     closed_ids = {m["_id"] for m in closed}
     stats = await database.player_match_stats.find({"jornada_id": jornada_obj_id}).to_list(5000)
-    return [s for s in stats if s.get("match_id") not in closed_ids]
+    stats = [s for s in stats if s.get("match_id") not in closed_ids]
+    # Si la jornada ya tiene filas de 365Scores, las del proveedor anterior (que
+    # podían asignarse a otro jugador) no se suman.
+    stats = [s for s in stats if "player_365_id" in s] or stats
+    # Una sola fila por jugador y partido.
+    unique = {(s.get("player_id"), s.get("match_id")): s for s in stats}
+    return list(unique.values())
+
+
+def score_player_matches(rows: list, position: str) -> dict:
+    """Puntos de un jugador sumando cada partido de la jornada por separado
+    (en liguilla una fase tiene ida y vuelta)."""
+    total = 0
+    breakdown: dict = {}
+    for row in rows:
+        result = calculate_player_points(row, position)
+        total += result["total_points"]
+        for key, entry in result["breakdown"].items():
+            if key in breakdown:
+                breakdown[key]["value"] += entry["value"]
+                breakdown[key]["points"] += entry["points"]
+            else:
+                breakdown[key] = dict(entry)
+    return {"total_points": total, "breakdown": breakdown}
+
+
+def dt_points_for(matches: list, dt_team_id) -> int:
+    """Puntos del DT sumando cada partido terminado de su equipo que cuente."""
+    total = 0
+    for match in matches:
+        if match.get("closed_on_load") or match.get("status") != "finished":
+            continue
+        home, away = match.get("home_score") or 0, match.get("away_score") or 0
+        if match.get("home_team_id") == dt_team_id:
+            own, rival = home, away
+        elif match.get("away_team_id") == dt_team_id:
+            own, rival = away, home
+        else:
+            continue
+        outcome = "team_win" if own > rival else ("team_draw" if own == rival else "team_loss")
+        total += FANTASY_SCORING["dt"][outcome]
+    return total
+
+
+def group_stats_by_player(stats: list) -> dict:
+    grouped: dict = {}
+    for stat in stats:
+        grouped.setdefault(stat["player_id"], []).append(stat)
+    return grouped
 
 
 async def calculate_fantasy_points(jornada_id: str) -> dict:
@@ -163,9 +211,8 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
         team_id = lineup["fantasy_team_id"]
         team_lineups.setdefault(team_id, []).append(lineup)
 
-    player_stats_map: dict = {}
-    for stat in await playable_player_stats(jornada_obj_id, db):
-        player_stats_map[stat["player_id"]] = stat
+    player_stats_map = group_stats_by_player(await playable_player_stats(jornada_obj_id, db))
+    matches = await db.matches.find({"jornada_id": jornada_obj_id}).to_list(100)
 
     team_results = []
 
@@ -185,34 +232,14 @@ async def calculate_fantasy_points(jornada_id: str) -> dict:
             if item.get("is_dt"):
                 dt_team_id = item.get("dt_team_id")
                 if dt_team_id:
-                    match = await db.matches.find_one({
-                        "jornada_id": jornada_obj_id,
-                        "closed_on_load": {"$ne": True},
-                        "$or": [
-                            {"home_team_id": dt_team_id},
-                            {"away_team_id": dt_team_id}
-                        ]
-                    })
-                    if match and match.get("status") == "finished":
-                        home_score = match.get("home_score", 0)
-                        away_score = match.get("away_score", 0)
-                        if match["home_team_id"] == dt_team_id:
-                            if home_score > away_score:
-                                dt_points = FANTASY_SCORING["dt"]["team_win"]
-                            elif home_score == away_score:
-                                dt_points = FANTASY_SCORING["dt"]["team_draw"]
-                        else:
-                            if away_score > home_score:
-                                dt_points = FANTASY_SCORING["dt"]["team_win"]
-                            elif away_score == home_score:
-                                dt_points = FANTASY_SCORING["dt"]["team_draw"]
-                        team_total_points += dt_points
+                    dt_points = dt_points_for(matches, dt_team_id)
+                    team_total_points += dt_points
             else:
                 player_id = item.get("player_id")
                 if player_id and player_id in player_stats_map:
-                    stats = player_stats_map[player_id]
-                    position = stats.get("position", "MED")
-                    result = calculate_player_points(stats, position)
+                    rows = player_stats_map[player_id]
+                    position = rows[0].get("position", "MED")
+                    result = score_player_matches(rows, position)
                     team_total_points += result["total_points"]
                     player = await db.players.find_one({"_id": player_id})
                     players_breakdown.append({

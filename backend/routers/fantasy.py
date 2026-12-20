@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime
 from typing import Optional
@@ -6,12 +7,16 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from achievements import award_achievement
+import config
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
 from database import db, get_active_competition
 from dependencies import get_current_user
 from match_state import has_started
-from fantasy_scoring import calculate_player_points, playable_player_stats
+from fantasy_scoring import (
+    dt_points_for, group_stats_by_player, playable_player_stats, score_player_matches,
+)
 from models import FantasyLineupSubmit, FantasyTeamCreate
+from once_ranking import season_jornada_ids, season_totals, visible_adjustments
 
 logger = logging.getLogger(__name__)
 
@@ -28,56 +33,67 @@ def _visible_user_name(user: dict) -> str:
 
 # ── Rankings ──────────────────────────────────────────────────────────────────
 
+async def _ranking_rows(user_ids: list) -> dict:
+    """{user_id: (nombre de equipo, nombre visible)} en dos consultas."""
+    users = await db.users.find({"_id": {"$in": user_ids}}).to_list(len(user_ids) or 1)
+    teams = await db.fantasy_teams.find({"user_id": {"$in": user_ids}}).to_list(len(user_ids) or 1)
+    team_names = {t["user_id"]: t.get("name", "Unknown") for t in teams}
+    return {
+        u["_id"]: (team_names.get(u["_id"]) or f"{_visible_user_name(u)} - FC", _visible_user_name(u))
+        for u in users
+    }
+
+
+def _ranked(rows: list) -> list:
+    rows.sort(key=lambda r: (-r["total_points"], r["team_name"]))
+    for idx, row in enumerate(rows[:100], 1):
+        row["rank"] = idx
+    return rows[:100]
+
+
 @router.get("/fantasy/rankings/jornada/{jornada_id}")
 async def get_fantasy_jornada_rankings(jornada_id: str):
     jornada_obj_id = ObjectId(jornada_id)
-    points_logs = await db.fantasy_points_log.find(
-        {"jornada_id": jornada_obj_id}
-    ).sort("total_points", -1).to_list(100)
+    logs = await db.fantasy_points_log.find({"jornada_id": jornada_obj_id}).to_list(1000)
+    by_user = {log["user_id"]: log for log in logs}
+    # El punto de partida de un jugador nuevo no pertenece a una jornada.
+    adjustments = await visible_adjustments([jornada_obj_id], ["ONCE_PENALIZACION", "ONCE_BONUS_NUEVO"])
 
+    identities = await _ranking_rows(list({*by_user, *adjustments}))
     rankings = []
-    for idx, log in enumerate(points_logs):
-        fantasy_team = await db.fantasy_teams.find_one({"_id": log["fantasy_team_id"]})
-        user = await db.users.find_one({"_id": log["user_id"]})
+    for user_id, (team_name, user_name) in identities.items():
+        log = by_user.get(user_id, {})
+        adjustment = adjustments.get(user_id, 0)
         rankings.append({
-            "rank": idx + 1,
-            "team_name": fantasy_team.get("name", "Unknown") if fantasy_team else "Unknown",
-            "user_name": _visible_user_name(user),
-            "total_points": log["total_points"],
+            "user_id": str(user_id),
+            "team_name": team_name,
+            "user_name": user_name,
+            "total_points": log.get("total_points", 0) + adjustment,
+            "adjustment_points": adjustment,
             "dt_points": log.get("dt_points", 0),
             "players_breakdown": log.get("players_breakdown", [])
         })
 
-    return {"rankings": rankings, "jornada_id": jornada_id}
+    return {"rankings": _ranked(rankings), "jornada_id": jornada_id}
 
 
 @router.get("/fantasy/rankings/general")
 async def get_fantasy_general_rankings():
-    pipeline = [
-        {"$group": {
-            "_id": "$fantasy_team_id",
-            "total_points": {"$sum": "$total_points"},
-            "jornadas_played": {"$sum": 1}
-        }},
-        {"$sort": {"total_points": -1}},
-        {"$limit": 100}
+    """Tabla del Once de la temporada en curso."""
+    competition = await get_active_competition()
+    totals, played = await season_totals(await season_jornada_ids(competition, config.CURRENT_SEASON))
+    identities = await _ranking_rows(list(totals))
+    rankings = [
+        {
+            "user_id": str(user_id),
+            "team_name": team_name,
+            "user_name": user_name,
+            "total_points": totals[user_id],
+            "jornadas_played": played.get(user_id, 0),
+        }
+        for user_id, (team_name, user_name) in identities.items()
     ]
-    aggregated = await db.fantasy_points_log.aggregate(pipeline).to_list(100)
-
-    rankings = []
-    for idx, item in enumerate(aggregated):
-        fantasy_team = await db.fantasy_teams.find_one({"_id": item["_id"]})
-        if fantasy_team:
-            user = await db.users.find_one({"_id": fantasy_team["user_id"]})
-            rankings.append({
-                "rank": idx + 1,
-                "team_name": fantasy_team.get("name", "Unknown"),
-                "user_name": _visible_user_name(user),
-                "total_points": item["total_points"],
-                "jornadas_played": item["jornadas_played"]
-            })
-
-    return {"rankings": rankings}
+    return {"rankings": _ranked(rankings)}
 
 
 # ── Team & lineup ──────────────────────────────────────────────────────────────
@@ -190,11 +206,72 @@ async def get_players(
     return {"players": formatted_players, "total": len(formatted_players)}
 
 
+# Formación 4-3-3: cada puesto solo admite un jugador de su posición.
+LINEUP_SLOTS = {"POR_1", "DEF_1", "DEF_2", "DEF_3", "DEF_4",
+                "MED_1", "MED_2", "MED_3", "DEL_1", "DEL_2", "DEL_3"}
+
+
+def _object_id(value) -> ObjectId:
+    try:
+        return ObjectId(str(value)) if value else None
+    except Exception:
+        return None
+
+
+async def _validate_lineup(lineup: FantasyLineupSubmit, jornada: dict, matches: list) -> tuple:
+    def reject(detail: str):
+        raise HTTPException(status_code=400, detail=detail)
+
+    if len(lineup.players) != 11:
+        reject("Debes seleccionar exactamente 11 jugadores")
+    slots = [p.get("position_slot") for p in lineup.players]
+    if not all(isinstance(s, str) for s in slots) or set(slots) != LINEUP_SLOTS:
+        reject("La formación debe ser 4-3-3: 1 portero, 4 defensas, 3 medios y 3 delanteros")
+    player_ids = [_object_id(p.get("player_id")) for p in lineup.players]
+    if None in player_ids:
+        reject("Jugador inválido")
+    if len(set(player_ids)) != 11:
+        reject("No puedes repetir jugadores")
+
+    # En liguilla solo juegan los equipos de la ronda.
+    alive = None
+    if jornada.get("type") == "liguilla":
+        alive = {m["home_team_id"] for m in matches} | {m["away_team_id"] for m in matches}
+
+    players = await db.players.find({"_id": {"$in": player_ids}}).to_list(11)
+    by_id = {p["_id"]: p for p in players}
+    competition = jornada.get("competition", "liga_mx")
+    for slot, player_id in zip(slots, player_ids):
+        player = by_id.get(player_id)
+        if not player or player.get("competition", competition) != competition:
+            reject("Jugador no encontrado")
+        if player.get("position") != slot.split("_")[0]:
+            reject(f"{player.get('name', 'Jugador')} no juega en la posición {slot.split('_')[0]}")
+        if alive is not None and player.get("team_id") not in alive:
+            reject(f"{player.get('name', 'Jugador')}: su equipo no juega esta ronda de liguilla")
+
+    dt_team_id = _object_id(lineup.dt_team_id)
+    if dt_team_id is None or not await db.teams.find_one({"_id": dt_team_id}):
+        reject("Debes seleccionar un Director Técnico")
+    if alive is not None and dt_team_id not in alive:
+        reject("El equipo de tu DT no juega esta ronda de liguilla")
+    return player_ids, dt_team_id
+
+
+# Un solo proceso: en serie, dos envíos simultáneos no guardan dos alineaciones.
+_submit_lock = asyncio.Lock()
+
+
 @router.post("/fantasy/lineup")
 async def submit_fantasy_lineup(
     lineup: FantasyLineupSubmit,
     current_user: dict = Depends(get_current_user)
 ):
+    async with _submit_lock:
+        return await _save_lineup(lineup, current_user)
+
+
+async def _save_lineup(lineup: FantasyLineupSubmit, current_user: dict):
     team = await db.fantasy_teams.find_one({"user_id": current_user["_id"]})
     if not team:
         raise HTTPException(
@@ -226,33 +303,33 @@ async def submit_fantasy_lineup(
             detail="La jornada ya comenzó — el once se cierra con el primer partido"
         )
 
-    if len(lineup.players) != 11:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Debes seleccionar exactamente 11 jugadores"
-        )
+    jornada = await db.jornadas.find_one({"_id": jornada_id})
+    if not jornada:
+        raise HTTPException(status_code=404, detail="Jornada no encontrada")
+    if not jornada.get("is_active") or not matches or any(m.get("locked") for m in matches):
+        raise HTTPException(status_code=400, detail="Esta jornada no está abierta para el once")
+
+    player_ids, dt_team_id = await _validate_lineup(lineup, jornada, matches)
 
     lineup_docs = [
         {
             "fantasy_team_id": team["_id"],
             "jornada_id": jornada_id,
-            "player_id": ObjectId(p["player_id"]),
+            "player_id": player_id,
             "position_slot": p["position_slot"],
             "is_dt": False,
             "created_at": datetime.utcnow()
         }
-        for p in lineup.players
+        for p, player_id in zip(lineup.players, player_ids)
     ]
-
-    if lineup.dt_team_id:
-        lineup_docs.append({
-            "fantasy_team_id": team["_id"],
-            "jornada_id": jornada_id,
-            "dt_team_id": ObjectId(lineup.dt_team_id),
-            "position_slot": "DT",
-            "is_dt": True,
-            "created_at": datetime.utcnow()
-        })
+    lineup_docs.append({
+        "fantasy_team_id": team["_id"],
+        "jornada_id": jornada_id,
+        "dt_team_id": dt_team_id,
+        "position_slot": "DT",
+        "is_dt": True,
+        "created_at": datetime.utcnow()
+    })
 
     await db.fantasy_lineups.insert_many(lineup_docs)
     await award_achievement(current_user["_id"], "first_lineup")
@@ -364,13 +441,17 @@ async def get_fantasy_results(
         return {"has_lineup": False, "players": [], "total_points": 0}
 
     all_stats = await playable_player_stats(jornada_obj_id, db)
-    stats_by_player_id = {s["player_id"]: s for s in all_stats}
+    stats_by_player_id = group_stats_by_player(all_stats)
+    matches = await db.matches.find({"jornada_id": jornada_obj_id}).to_list(100)
 
     players_result = []
     total_pts = 0
+    dt_points = 0
 
     for item in lineup_items:
         if item.get("is_dt"):
+            dt_points = dt_points_for(matches, item.get("dt_team_id"))
+            total_pts += dt_points
             continue
 
         player_id = item.get("player_id")
@@ -380,8 +461,8 @@ async def get_fantasy_results(
 
         player_team = await db.teams.find_one({"_id": player["team_id"]})
         position = player.get("position", "MED")
-        stats = stats_by_player_id.get(player_id, {})
-        result = calculate_player_points(stats, position)
+        rows = stats_by_player_id.get(player_id, [])
+        result = score_player_matches(rows, position)
         total_pts += result["total_points"]
 
         players_result.append({
@@ -391,10 +472,10 @@ async def get_fantasy_results(
             "position_slot": item.get("position_slot"),
             "points":        result["total_points"],
             "breakdown":     result["breakdown"],
-            "is_mvp":        stats.get("is_mvp", False),
-            "minutes":       stats.get("minutes", 0),
-            "goals":         stats.get("goals", 0),
-            "assists":       stats.get("assists", 0),
+            "is_mvp":        any(r.get("man_of_the_match") for r in rows),
+            "minutes":       sum(r.get("minutes", 0) for r in rows),
+            "goals":         sum(r.get("goals", 0) for r in rows),
+            "assists":       sum(r.get("assists", 0) for r in rows),
             "team_shield":   player_team.get("shield_url", "") if player_team else "",
             "team_name":     player_team.get("short_name", "") if player_team else "",
         })
@@ -403,7 +484,7 @@ async def get_fantasy_results(
         "has_lineup":   True,
         "team_name":    team.get("name", "Mi Equipo"),
         "total_points": total_pts,
-        "dt_points":    0,
+        "dt_points":    dt_points,
         "players":      players_result,
         "processed":    len(all_stats) > 0,
         "jornada_id":   jornada_id,

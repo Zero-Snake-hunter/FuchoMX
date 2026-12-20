@@ -12,6 +12,7 @@ from config import RESEND_API_KEY, FRONTEND_URL
 from database import db
 from dependencies import get_current_user
 import rate_limit
+from scoring_penalties import apply_late_start
 from models import (
     RecoverPasswordRequest,
     RegisterPushTokenRequest,
@@ -48,6 +49,12 @@ async def register(user_data: UserRegister):
 
     result = await db.users.insert_one(user_dict)
     user_dict["_id"] = result.inserted_id
+
+    try:
+        if await apply_late_start(result.inserted_id):
+            user_dict = await db.users.find_one({"_id": result.inserted_id})
+    except Exception as exc:
+        logger.error(f"Late start error: {exc}")
 
     await award_achievement(result.inserted_id, "first_login")
     access_token = create_access_token({"sub": str(result.inserted_id)})

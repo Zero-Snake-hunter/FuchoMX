@@ -1,7 +1,10 @@
 import logging
 from datetime import datetime
 
+import config
 from database import db
+from once_ranking import season_jornada_ids, season_totals
+from seasons import jornada_season, season_query
 
 logger = logging.getLogger(__name__)
 
@@ -9,6 +12,57 @@ QUINIELA_MISS_PENALTY = -1     # por partido sin pick
 ONCE_MISS_PENALTY = -5         # por no guardar alineación
 NEW_USER_BONUS_WINDOW = 3      # primeras N jornadas de cada usuario
 NEW_USER_BONUS_MARGIN = 3      # puntos por encima del último lugar
+NEW_PLAYER_START_GAP = 3       # puntos por debajo del último al entrar tarde
+
+
+def uses_late_start_rule(season: str) -> bool:
+    """Desde el Clausura 2027: quien entra tarde inicia bajo el último y no hay
+    bono de nuevos. Las temporadas anteriores conservan el bono."""
+    return season not in (config.LEGACY_REGULAR_SEASON, config.LEGACY_LIGUILLA_SEASON)
+
+
+async def apply_late_start(user_id) -> bool:
+    """Si el torneo ya empezó, deja al usuario nuevo 3 puntos bajo el último de la
+    tabla de la temporada, en Quiniela y en Once. Solo cuentan quienes han jugado
+    esa modalidad en la temporada: las cuentas sin actividad no fijan el último."""
+    season = config.CURRENT_SEASON
+    if not uses_late_start_rule(season):
+        return False
+    jornada = await db.jornadas.find_one(
+        {"$and": [{"competition": "liga_mx", "status": "finished", "type": {"$ne": "liguilla"},
+                   "superseded": {"$ne": True}, "hidden": {"$ne": True}},
+                  season_query(season)]},
+        sort=[("week_number", -1)],
+    )
+    if not jornada:
+        return False
+    jornada_ids = await season_jornada_ids("liga_mx", season)
+    tables = []
+
+    players = set(await db.quiniela_selections.distinct("user_id", {"jornada_id": {"$in": jornada_ids}}))
+    players.discard(user_id)
+    if players:
+        quiniela = {uid: 0 for uid in players}
+        async for entry in db.points_log.find({
+            "jornada_id": {"$in": jornada_ids}, "user_id": {"$in": list(players)},
+            "source": {"$regex": "^QUINIELA"},
+        }):
+            quiniela[entry["user_id"]] += entry.get("points", 0)
+        tables.append(("total_points", "QUINIELA_INICIO", quiniela))
+
+    once, played = await season_totals(jornada_ids)
+    once = {uid: points for uid, points in once.items() if uid in played and uid != user_id}
+    if once:
+        tables.append(("fantasy_total_points", "ONCE_INICIO", once))
+
+    for field, source, table in tables:
+        points = min(table.values()) - NEW_PLAYER_START_GAP
+        await db.points_log.insert_one({
+            "user_id": user_id, "jornada_id": jornada["_id"], "source": source,
+            "points": points, "visible": True, "created_at": datetime.utcnow(),
+        })
+        await db.users.update_one({"_id": user_id}, {"$set": {field: points}})
+    return bool(tables)
 
 
 async def _jornadas_elapsed_for_user(user: dict, jornada: dict) -> int:
@@ -80,7 +134,7 @@ async def _apply_once_penalty(jornada_obj_id, all_users: list) -> int:
 
         await db.points_log.insert_one({
             "user_id": user["_id"], "jornada_id": jornada_obj_id,
-            "source": "ONCE_PENALIZACION", "points": ONCE_MISS_PENALTY,
+            "source": "ONCE_PENALIZACION", "points": ONCE_MISS_PENALTY, "visible": True,
             "created_at": datetime.utcnow(),
         })
         await db.users.update_one(
@@ -133,7 +187,7 @@ async def _apply_new_user_bonus(
 
         await db.points_log.insert_one({
             "user_id": user["_id"], "jornada_id": jornada_obj_id,
-            "source": bonus_source, "points": boost, "created_at": datetime.utcnow(),
+            "source": bonus_source, "points": boost, "visible": True, "created_at": datetime.utcnow(),
         })
         await db.users.update_one({"_id": user["_id"]}, {"$inc": {score_field: boost}})
         applied += 1
@@ -180,12 +234,14 @@ async def apply_jornada_close_adjustments(jornada: dict, matches: list) -> dict:
     if not jornada.get("sin_castigos"):
         quiniela_penalized = await _apply_quiniela_penalty(jornada_obj_id, total_matches, all_users)
         once_penalized = await _apply_once_penalty(jornada_obj_id, all_users)
-    quiniela_bonus = await _apply_new_user_bonus(
-        jornada_obj_id, jornada, all_users, "total_points", "QUINIELA_BONUS_NUEVO"
-    )
-    once_bonus = await _apply_new_user_bonus(
-        jornada_obj_id, jornada, all_users, "fantasy_total_points", "ONCE_BONUS_NUEVO"
-    )
+    quiniela_bonus = once_bonus = 0
+    if not uses_late_start_rule(jornada_season(jornada)):
+        quiniela_bonus = await _apply_new_user_bonus(
+            jornada_obj_id, jornada, all_users, "total_points", "QUINIELA_BONUS_NUEVO"
+        )
+        once_bonus = await _apply_new_user_bonus(
+            jornada_obj_id, jornada, all_users, "fantasy_total_points", "ONCE_BONUS_NUEVO"
+        )
 
     logger.info(
         f"🔒 Cierre jornada {jornada.get('week_number')}: "

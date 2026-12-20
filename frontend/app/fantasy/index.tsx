@@ -108,7 +108,7 @@ export default function FantasyDashboardScreen() {
 
               {jornada && (
                 <View style={styles.jornadaInfo}>
-                  <Text style={styles.jornadaLabel}>{jornada?.type === 'liguilla' && jornada?.title ? jornada.title.replace('Liguilla Clausura 2026 — ', '') : `Jornada ${jornada?.week_number}`}</Text>
+                  <Text style={styles.jornadaLabel}>{jornada?.type === 'liguilla' && jornada?.title ? jornada.title.replace(/^Liguilla .*? — /, '') : `Jornada ${jornada?.week_number}`}</Text>
                   <View
                     style={[
                       styles.statusBadge,
@@ -187,7 +187,9 @@ export default function FantasyDashboardScreen() {
           <View style={styles.infoBox}>
             <Ionicons name="information-circle" size={20} color="#0047AB" />
             <Text style={styles.infoText}>
-              Selecciona 11 jugadores (4-4-2) y un Director Técnico cada jornada
+              {jornada?.type === 'liguilla'
+                ? 'Una alineación 4-3-3 y un Director Técnico para ida y vuelta, solo con equipos de la ronda'
+                : 'Selecciona 11 jugadores (4-3-3) y un Director Técnico cada jornada'}
             </Text>
           </View>
         </View>

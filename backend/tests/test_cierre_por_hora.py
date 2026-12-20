@@ -79,8 +79,20 @@ async def test_once_ignora_partidos_cargados_ya_jugados(fdb):
     jid, _ = await _jornada(
         fdb, {"status": "finished", "start_at": PAST, "closed_on_load": True},
         {"status": "scheduled", "start_at": FUTURE})
-    await _lineup(fdb, jid)
-    assert await fdb.fantasy_lineups.count_documents({}) == 11
+    await fdb.jornadas.update_one({"_id": jid}, {"$set": {"is_active": True}})
+    team = (await fdb.teams.insert_one({"name": "Toluca"})).inserted_id
+    slots = ["POR_1", "DEF_1", "DEF_2", "DEF_3", "DEF_4", "MED_1", "MED_2", "MED_3",
+             "DEL_1", "DEL_2", "DEL_3"]
+    players = []
+    for slot in slots:
+        doc = {"name": slot, "position": slot[:3], "team_id": team, "competition": "liga_mx"}
+        players.append({"player_id": str((await fdb.players.insert_one(doc)).inserted_id),
+                        "position_slot": slot})
+    user = ObjectId()
+    await fdb.fantasy_teams.insert_one({"user_id": user})
+    body = FantasyLineupSubmit(jornada_id=str(jid), players=players, dt_team_id=str(team))
+    await fantasy.submit_fantasy_lineup(body, current_user={"_id": user})
+    assert await fdb.fantasy_lineups.count_documents({}) == 12
 
 
 @pytest.mark.asyncio
