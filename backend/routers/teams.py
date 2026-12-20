@@ -8,7 +8,7 @@ import config
 from database import db, get_active_competition
 from dependencies import get_current_user
 from jornada_processor import _process_jornada_core, processing_busy
-from match_state import SETTLED_STATUSES
+from match_state import PENDING_GRACE, SETTLED_STATUSES
 from seasons import is_superseded, last_finished_week, list_active_jornadas, next_week_query, season_query
 
 logger = logging.getLogger(__name__)
@@ -100,10 +100,6 @@ async def get_standings():
     competition = await get_active_competition()
     standings = await compute_standings(competition)
     return {"competition": competition, "standings": standings}
-
-
-# Margen tras end_date durante el que una jornada con partidos pendientes no se cierra.
-PENDING_GRACE = timedelta(days=3)
 
 
 @router.get("/jornadas/current")

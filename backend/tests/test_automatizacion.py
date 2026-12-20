@@ -120,3 +120,47 @@ async def test_liguilla_procesada_a_mano_se_cierra_sola(fdb):
 def test_pospuesto_no_se_consulta():
     from match_state import awaiting_result
     assert awaiting_result({"status": "postponed", "start_at": datetime(2026, 1, 1)}) is False
+
+
+# ── El scheduler cierra lo que antes cerraba solo GET /jornadas/current ───────
+
+@pytest.mark.asyncio
+async def test_scheduler_cierra_vencida_con_pospuesto(fdb):
+    jid, late, user = await _jornada(fdb, end_in_hours=-1)
+    await fdb.matches.update_one({"_id": late}, {"$set": {"status": "postponed"}})
+    await scheduler._auto_close_and_advance_jornada()
+    j = await fdb.jornadas.find_one({"_id": jid})
+    assert j["is_active"] is False and j["status"] == "finished" and j["processed"] is True
+
+
+@pytest.mark.asyncio
+async def test_scheduler_no_cierra_vencida_reciente_con_partido_pendiente(fdb):
+    jid, _, _ = await _jornada(fdb, end_in_hours=-1)
+    await scheduler._auto_close_and_advance_jornada()
+    assert (await fdb.jornadas.find_one({"_id": jid}))["is_active"] is True
+
+
+@pytest.mark.asyncio
+async def test_scheduler_cierra_pasado_el_margen_de_3_dias(fdb):
+    jid, _, user = await _jornada(fdb, end_in_hours=-(24 * 3 + 1))
+    await scheduler._auto_close_and_advance_jornada()
+    j = await fdb.jornadas.find_one({"_id": jid})
+    assert j["is_active"] is False and j["status"] == "finished"   # cerrada igual que lo hacía el endpoint
+    assert await _points(fdb, user) == 3                       # solo el partido que sí se jugó
+
+
+@pytest.mark.asyncio
+async def test_scheduler_no_cierra_si_no_ha_vencido_con_pospuesto(fdb):
+    jid, late, _ = await _jornada(fdb, end_in_hours=24)
+    await fdb.matches.update_one({"_id": late}, {"$set": {"status": "postponed"}})
+    await scheduler._auto_close_and_advance_jornada()
+    assert (await fdb.jornadas.find_one({"_id": jid}))["is_active"] is True
+
+
+def test_regla_de_cierre_exige_jornada_empezada_y_con_partidos():
+    from match_state import jornada_ready_to_close
+    now = datetime(2027, 1, 20)
+    done = [{"status": "finished"}]
+    assert jornada_ready_to_close({"start_date": now - timedelta(days=1)}, done, now) is True
+    assert jornada_ready_to_close({"start_date": now + timedelta(days=1)}, done, now) is False   # huérfanos
+    assert jornada_ready_to_close({"start_date": now - timedelta(days=1)}, [], now) is False
