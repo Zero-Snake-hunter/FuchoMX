@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -53,7 +54,10 @@ def _ranked(rows: list) -> list:
 
 @router.get("/fantasy/rankings/jornada/{jornada_id}")
 async def get_fantasy_jornada_rankings(jornada_id: str):
-    jornada_obj_id = ObjectId(jornada_id)
+    try:
+        jornada_obj_id = ObjectId(jornada_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de jornada inválido")
     logs = await db.fantasy_points_log.find({"jornada_id": jornada_obj_id}).to_list(1000)
     by_user = {log["user_id"]: log for log in logs}
     # El punto de partida de un jugador nuevo no pertenece a una jornada.
@@ -162,7 +166,7 @@ async def get_players(
         except Exception:
             query["team_id"] = team_id
     if team_name:
-        query["team_name"] = {"$regex": team_name, "$options": "i"}
+        query["team_name"] = {"$regex": re.escape(team_name[:60]), "$options": "i"}
 
     players = await db.players.find(query).to_list(1000)
 
@@ -331,7 +335,16 @@ async def _save_lineup(lineup: FantasyLineupSubmit, current_user: dict):
         "created_at": datetime.utcnow()
     })
 
-    await db.fantasy_lineups.insert_many(lineup_docs)
+    try:
+        await db.fantasy_lineups.insert_many(lineup_docs)
+    except Exception as exc:  # DuplicateKeyError por el índice único (carrera)
+        if "duplicate" in str(exc).lower() or "E11000" in str(exc):
+            await db.fantasy_lineups.delete_many({
+                "fantasy_team_id": team["_id"], "jornada_id": jornada_id,
+                "_id": {"$in": [d.get("_id") for d in lineup_docs if d.get("_id")]},
+            })
+            raise HTTPException(status_code=400, detail="Ya enviaste tu alineación para esta jornada")
+        raise
     await award_achievement(current_user["_id"], "first_lineup")
 
     return {

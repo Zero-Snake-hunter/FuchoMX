@@ -5,6 +5,8 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
 from config import ENABLE_MIGRATIONS
+from indexes import ensure_core_indexes
+from season_rollover import startup_check
 from database import db
 from scheduler import shutdown_app, start_scheduler
 from rate_limit import ensure_indexes as ensure_rate_limit_indexes
@@ -102,6 +104,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.on_event("startup")(startup_check)
 app.on_event("startup")(start_scheduler)
 app.on_event("startup")(ensure_rate_limit_indexes)
+app.on_event("startup")(ensure_core_indexes)
 app.on_event("shutdown")(shutdown_app)
