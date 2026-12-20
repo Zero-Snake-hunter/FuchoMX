@@ -16,8 +16,8 @@ NOW = datetime.utcnow()
 def db(monkeypatch):
     fake = AsyncMongoMockClient()["t"]
     monkeypatch.setattr(teams, "db", fake)
+    monkeypatch.setattr(scheduler, "db", fake)
     monkeypatch.setattr(teams, "get_active_competition", AsyncMock(return_value="liga_mx"))
-    monkeypatch.setattr(teams, "_process_jornada_core", AsyncMock(return_value={}))
     monkeypatch.setattr(scheduler, "_process_liguilla_phase", AsyncMock())
     monkeypatch.setattr("config.CURRENT_SEASON", "Apertura 2026")
     return fake
@@ -43,11 +43,11 @@ async def _semis(db, statuses):
 @pytest.mark.asyncio
 async def test_liguilla_vencida_con_pendientes_sigue_activa(db):
     jid = await _semis(db, ["finished", "scheduled"])
+    await scheduler._sync_started_matches("liga_mx")
     res = await teams.get_current_jornada()
     assert res["jornada"]["name"] == "semis"
     j = await db.jornadas.find_one({"_id": jid})
     assert j["is_active"] is True and j["status"] == "in_progress"
-    teams._process_jornada_core.assert_not_awaited()
     scheduler._process_liguilla_phase.assert_not_awaited()
     assert (await db.jornadas.find_one({"name": "final"}))["is_active"] is False
 
@@ -56,15 +56,17 @@ async def test_liguilla_vencida_con_pendientes_sigue_activa(db):
 async def test_liguilla_vencida_terminada_se_cierra_con_process_liguilla_phase(db):
     jid = await _semis(db, ["finished", "finished"])
     await teams.get_current_jornada()
+    scheduler._process_liguilla_phase.assert_not_awaited()          # el endpoint ya no cierra
+    await scheduler._sync_started_matches("liga_mx")                # lo cierra el scheduler
     scheduler._process_liguilla_phase.assert_awaited_once()
     assert scheduler._process_liguilla_phase.await_args.args[0]["_id"] == jid
-    teams._process_jornada_core.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_cierre_que_falla_sigue_sirviendo_la_jornada(db):
     scheduler._process_liguilla_phase.side_effect = RuntimeError("boom")
     jid = await _semis(db, ["finished", "finished"])
+    await scheduler._sync_started_matches("liga_mx")                # el fallo no tumba el ciclo
     res = await teams.get_current_jornada()
     assert res["jornada"]["name"] == "semis"
     assert (await db.jornadas.find_one({"_id": jid}))["is_active"] is True
@@ -76,7 +78,6 @@ def real_db(monkeypatch):
     monkeypatch.setattr(teams, "db", fake)
     monkeypatch.setattr(scheduler, "db", fake)
     monkeypatch.setattr(teams, "get_active_competition", AsyncMock(return_value="liga_mx"))
-    monkeypatch.setattr(teams, "_process_jornada_core", AsyncMock(return_value={}))
     monkeypatch.setattr(scheduler, "_svc_get_match_results", AsyncMock(return_value={"matches_updated": 0}))
 
     async def core(jornada_id):
@@ -94,12 +95,11 @@ def real_db(monkeypatch):
 async def test_liguilla_upcoming_vencida_terminada_se_cierra(real_db):
     jid = await _semis(real_db, ["finished", "finished"])
     await real_db.jornadas.update_one({"_id": jid}, {"$set": {"status": "upcoming"}})
-    await teams.get_current_jornada()
+    await scheduler._sync_started_matches("liga_mx")
     j = await real_db.jornadas.find_one({"_id": jid})
     assert j["processed"] is True and j["is_active"] is False and j["status"] == "finished"
     assert "closing_at" not in j
     scheduler._svc_get_match_results.assert_awaited_once()
-    teams._process_jornada_core.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -107,6 +107,7 @@ async def test_liguilla_sin_cierre_se_sigue_sirviendo(real_db):
     jid = await _semis(real_db, ["finished", "finished"])
     # Otra llamada ya tiene reclamada la fase: este request no la cierra.
     await real_db.jornadas.update_one({"_id": jid}, {"$set": {"closing_at": datetime.utcnow()}})
+    await scheduler._sync_started_matches("liga_mx")
     res = await teams.get_current_jornada()
     assert res["jornada"]["name"] == "semis"
     j = await real_db.jornadas.find_one({"_id": jid})
@@ -160,4 +161,3 @@ async def test_liguilla_vencida_sin_partidos_se_sigue_sirviendo(db):
     assert res["jornada"]["name"] == "semis"
     assert (await db.jornadas.find_one({"_id": jid}))["is_active"] is True
     scheduler._process_liguilla_phase.assert_not_awaited()
-    teams._process_jornada_core.assert_not_awaited()

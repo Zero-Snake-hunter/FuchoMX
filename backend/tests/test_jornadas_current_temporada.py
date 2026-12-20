@@ -6,6 +6,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 import jornada_processor
 import routers.teams as teams
+import scheduler
 
 NOW = datetime.utcnow()
 
@@ -27,12 +28,17 @@ def db(monkeypatch):
     monkeypatch.setattr(teams, "db", fake)
     monkeypatch.setattr(jornada_processor, "db", fake)
     monkeypatch.setattr(teams, "get_active_competition", AsyncMock(return_value="liga_mx"))
-    monkeypatch.setattr(teams, "_process_jornada_core", AsyncMock(return_value={}))
+    monkeypatch.setattr(scheduler, "db", fake)
+    monkeypatch.setattr(scheduler, "get_active_competition", AsyncMock(return_value="liga_mx"))
+    monkeypatch.setattr(scheduler, "notify_jornada_open", AsyncMock())
+    monkeypatch.setattr(jornada_processor, "_process_jornada_core", AsyncMock(return_value={}))
     monkeypatch.setattr("config.CURRENT_SEASON", "Apertura 2026")
     return fake
 
 
 async def get(db):
+    # Un ciclo del scheduler (cierra, avanza, sanea) y luego la petición pública, que solo lee.
+    await scheduler._auto_close_and_advance_jornada()
     res = await teams.get_current_jornada()
     return (res["jornada"] or {}).get("name"), res
 
@@ -135,7 +141,7 @@ async def _stale_setup(db):
 async def test_current_no_procesa_jornada_reemplazada(db):
     await _stale_setup(db)
     name, _ = await get(db)
-    teams._process_jornada_core.assert_not_awaited()
+    jornada_processor._process_jornada_core.assert_not_awaited()
     j10 = await db.jornadas.find_one({"name": "reg10"})
     assert j10["is_active"] is False and j10["status"] == "finished"
     assert await active(db, "reg11") is False
@@ -149,7 +155,7 @@ async def test_current_control_si_procesa_la_expirada_vigente(db):
         J("reg18", 18, 1, 5),
     ])
     name, _ = await get(db)
-    teams._process_jornada_core.assert_awaited_once()
+    jornada_processor._process_jornada_core.assert_awaited_once()
     assert name == "reg18"
 
 
