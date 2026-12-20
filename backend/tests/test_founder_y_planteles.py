@@ -126,3 +126,36 @@ async def test_sync_aplica_sin_borrar_y_oculta_placeholders(fdb, monkeypatch):
     r = await fdb.players.find_one({"_id": real})
     assert r["player_365_id"] == 1000 and r["number"] == 1 and r["in_squad"] is True
     assert await fdb.players.count_documents({"in_squad": True, "competition": "liga_mx"}) == 20
+
+
+@pytest.mark.asyncio
+async def test_auto_sync_corre_una_vez_y_espera_si_hay_jornada_activa(fdb, monkeypatch):
+    await fdb.teams.insert_one({"short_name": "ATE", "name": "Atlante", "competition": "liga_mx"})
+    calls = []
+
+    async def fake_fetch(cid):
+        calls.append(cid)
+        return _squad(20)
+    monkeypatch.setattr(roster_sync, "fetch_squad", fake_fetch)
+    monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", {2087: "ATE"})
+    now = datetime(2026, 12, 21, 12, 0)
+    await fdb.jornadas.insert_one({"is_active": True})
+    assert await roster_sync.auto_sync_once(now) is None and calls == []      # espera
+    await fdb.jornadas.delete_many({})
+    assert await roster_sync.auto_sync_once(now) is not None and calls == [2087]
+    assert (await fdb.config.find_one({"_id": roster_sync.AUTO_KEY}))["done"] is True
+    assert await roster_sync.auto_sync_once(now) is None and calls == [2087]   # una sola vez
+
+
+@pytest.mark.asyncio
+async def test_auto_sync_reintenta_si_un_equipo_falla(fdb, monkeypatch):
+    await fdb.teams.insert_one({"short_name": "ATE", "name": "Atlante", "competition": "liga_mx"})
+
+    async def bad_fetch(_cid):
+        return None
+    monkeypatch.setattr(roster_sync, "fetch_squad", bad_fetch)
+    monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", {2087: "ATE"})
+    now = datetime(2026, 12, 21, 12, 0)
+    await roster_sync.auto_sync_once(now)
+    assert (await fdb.config.find_one({"_id": roster_sync.AUTO_KEY}))["done"] is False
+    assert await roster_sync.auto_sync_once(datetime(2026, 12, 21, 12, 30)) is None   # aún no pasa 1 h

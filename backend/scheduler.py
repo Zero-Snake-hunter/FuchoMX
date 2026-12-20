@@ -398,6 +398,14 @@ async def _auto_update_scores():
                 logger.error(f"❌ Error en la liguilla automática: {exc}")
             # ──────────────────────────────────────────────────────────────────────
 
+            # ── Planteles del Clausura 2027 desde 365Scores (una sola vez) ────────
+            try:
+                from roster_sync import auto_sync_once
+                await auto_sync_once(now)
+            except Exception as exc:
+                logger.error(f"❌ Error sincronizando planteles: {exc}")
+            # ──────────────────────────────────────────────────────────────────────
+
             # ── Once: segunda pasada de estadísticas de jornadas procesadas ───────
             try:
                 await recheck_once_stats(now)

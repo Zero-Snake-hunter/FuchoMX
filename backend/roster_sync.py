@@ -9,7 +9,7 @@
 - Por defecto solo informa (dry_run); aplicar exige que no haya jornada activa.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from database import db
 from services.liga_mx_stats_service import _canon_tokens, _normalize_player_name
@@ -117,3 +117,33 @@ async def _apply_plan(team: dict, plan: dict, squad: list, existing: list) -> No
             "stats": {"minutes_played": 0, "goals": 0, "assists": 0, "saves": 0, "clean_sheets": 0,
                       "defensive_actions": 0, "yellow_cards": 0, "red_cards": 0},
         })
+
+
+AUTO_KEY = "roster_sync_clausura_2027"
+AUTO_RETRY = timedelta(hours=1)
+
+
+async def auto_sync_once(now: datetime | None = None) -> dict | None:
+    """Sincroniza los planteles solo, una vez, sin que nadie tenga que pedirlo.
+
+    Corre en el ciclo del scheduler mientras no haya jornada activa (hoy y hasta el
+    cambio de temporada). Si algún equipo falla se reintenta cada hora, y lo ya
+    aplicado no se repite (es idempotente). Los nombres dudosos quedan sin vincular.
+    """
+    now = now or datetime.utcnow()
+    state = await db.config.find_one({"_id": AUTO_KEY}) or {}
+    if state.get("done"):
+        return None
+    if state.get("last_try") and now - state["last_try"] < AUTO_RETRY:
+        return None
+    if await db.jornadas.find_one({"is_active": True}):
+        return None  # se reintenta en el siguiente ciclo
+    report = await sync_rosters(apply=True)
+    ok = not report.get("error") and not report.get("errors")
+    summary = {"teams": len(report.get("teams", [])), "errors": report.get("errors", [])[:5]}
+    await db.config.update_one({"_id": AUTO_KEY}, {"$set": {"done": ok, "last_try": now, "summary": summary}}, upsert=True)
+    if ok:
+        logger.info(f"🧢 Planteles sincronizados con 365Scores: {summary}")
+    else:
+        logger.warning(f"⚠️ Sincronización de planteles incompleta, se reintenta en 1 h: {summary}")
+    return report
