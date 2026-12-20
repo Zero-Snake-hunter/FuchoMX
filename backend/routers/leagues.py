@@ -4,6 +4,7 @@ import string
 from datetime import datetime
 
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from achievements import award_achievement
@@ -224,11 +225,15 @@ async def join_unified_league(
                 detail="Necesitas crear tu equipo fantasy antes de unirte a una liga fantasy"
             )
 
-    await db.league_members.insert_one({
-        "league_id": league["_id"],
-        "user_id": current_user["_id"],
-        "joined_at": datetime.utcnow()
-    })
+    try:
+        await db.league_members.insert_one({
+            "league_id": league["_id"],
+            "user_id": current_user["_id"],
+            "joined_at": datetime.utcnow()
+        })
+    except DuplicateKeyError:
+        # Doble clic / dos peticiones a la vez: el índice único lo frena; no es un error del servidor.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Ya eres miembro de esta liga")
     await award_achievement(current_user["_id"], "join_league")
 
     member_count = await db.league_members.count_documents({"league_id": league["_id"]})
@@ -533,6 +538,7 @@ async def get_league_results(
     memberships = await db.league_members.find({"league_id": league_obj_id}).to_list(100)
 
     results = []
+    user_points: dict = {}
     for match in matches:
         home_team = await db.teams.find_one({"_id": match["home_team_id"]})
         away_team = await db.teams.find_one({"_id": match["away_team_id"]})
@@ -563,23 +569,22 @@ async def get_league_results(
                 "user_id": membership["user_id"],
                 "match_id": match["_id"]
             })
+            is_mine = membership["user_id"] == current_user["_id"]
+            correct = bool(selection and actual_result and selection["selection"] == actual_result)
+            uid = str(membership["user_id"])
+            name = _visible_display_name(user) if user else "???"
+            entry = user_points.setdefault(uid, {"user_name": name, "points": 0})
+            if correct:
+                entry["points"] += 1          # el marcador de la liga sigue siendo de todos
+            # Los picks de los rivales no se ven: solo los propios, de la selección a los resultados.
             match_result["predictions"].append({
-                "user_id": str(membership["user_id"]),
-                "user_name": _visible_display_name(user) if user else "???",
-                "selection": selection["selection"] if selection else None,
-                "is_correct": bool(selection and actual_result and selection["selection"] == actual_result)
+                "user_id": uid,
+                "user_name": name,
+                "selection": (selection["selection"] if selection else None) if is_mine else None,
+                "is_correct": correct if is_mine else None,
             })
 
         results.append(match_result)
-
-    user_points: dict = {}
-    for mr in results:
-        for pred in mr["predictions"]:
-            uid = pred["user_id"]
-            if uid not in user_points:
-                user_points[uid] = {"user_name": pred["user_name"], "points": 0}
-            if pred["is_correct"]:
-                user_points[uid]["points"] += 1
 
     return {
         "jornada": {
