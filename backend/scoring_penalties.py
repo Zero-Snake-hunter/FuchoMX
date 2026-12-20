@@ -76,17 +76,36 @@ async def _jornadas_elapsed_for_user(user: dict, jornada: dict) -> int:
     created_at = user.get("created_at")
     if not created_at:
         return 0
-    return await db.jornadas.count_documents({
-        "competition": jornada.get("competition"),
-        "week_number": {"$lte": jornada.get("week_number", 0)},
-        "start_date": {"$gte": created_at},
-    })
+    from seasons import jornada_season, season_query
+    return await db.jornadas.count_documents({"$and": [
+        {
+            "competition": jornada.get("competition"),
+            "week_number": {"$lte": jornada.get("week_number", 0)},
+            "start_date": {"$gte": created_at},
+        },
+        # Solo la misma temporada: si no, en la J1 del Clausura casi todos
+        # los veteranos contarían como "nuevos" por la J1 del Apertura.
+        season_query(jornada_season(jornada)),
+    ]})
 
 
-async def _apply_quiniela_penalty(jornada_obj_id, total_matches: int, all_users: list) -> int:
+def _could_participate(user: dict, jornada: dict) -> bool:
+    """Solo se castiga a quien ya estaba registrado cuando empezó la jornada.
+    Antes se penalizaba a todos, incluso a usuarios que se registraron a mitad
+    de la jornada y no tuvieron oportunidad de participar."""
+    created_at = user.get("created_at")
+    start_date = jornada.get("start_date")
+    if not created_at or not start_date:
+        return True
+    return created_at <= start_date
+
+
+async def _apply_quiniela_penalty(jornada_obj_id, total_matches: int, all_users: list, jornada: dict = None) -> int:
     """-1 punto por cada partido de la jornada sin pick al momento del cierre."""
     applied = 0
     for user in all_users:
+        if jornada is not None and not _could_participate(user, jornada):
+            continue
         already = await db.points_log.find_one({
             "user_id": user["_id"], "jornada_id": jornada_obj_id,
             "source": "QUINIELA_PENALIZACION",
@@ -112,10 +131,13 @@ async def _apply_quiniela_penalty(jornada_obj_id, total_matches: int, all_users:
     return applied
 
 
-async def _apply_once_penalty(jornada_obj_id, all_users: list) -> int:
-    """-5 puntos si el usuario no tiene alineación guardada al cierre de la jornada."""
+async def _apply_once_penalty(jornada_obj_id, all_users: list, jornada: dict = None) -> int:
+    """-5 puntos si el usuario no tiene alineación guardada al cierre. Solo a quien
+    ya estaba registrado (y, si tiene equipo, ya lo tenía) cuando empezó la jornada."""
     applied = 0
     for user in all_users:
+        if jornada is not None and not _could_participate(user, jornada):
+            continue
         already = await db.points_log.find_one({
             "user_id": user["_id"], "jornada_id": jornada_obj_id,
             "source": "ONCE_PENALIZACION",
@@ -124,6 +146,8 @@ async def _apply_once_penalty(jornada_obj_id, all_users: list) -> int:
             continue
 
         team = await db.fantasy_teams.find_one({"user_id": user["_id"]})
+        if team and jornada is not None and not _could_participate(team, jornada):
+            continue  # el equipo se creó con la jornada ya en marcha
         has_lineup = False
         if team:
             has_lineup = await db.fantasy_lineups.count_documents({
@@ -148,7 +172,7 @@ async def _apply_new_user_bonus(
     jornada_obj_id, jornada: dict, all_users: list, score_field: str, bonus_source: str
 ) -> int:
     """
-    Empuje invisible para usuarios en sus primeras 3 jornadas: si tras los
+    Empuje para usuarios en sus primeras 3 jornadas: si tras los
     ajustes de esta jornada quedan en último lugar del ranking global
     (empatados o no), reciben lo necesario para quedar 3 puntos arriba del
     último lugar. No se expone como "bonus" — se suma directo al puntaje
@@ -228,12 +252,12 @@ async def apply_jornada_close_adjustments(jornada: dict, matches: list) -> dict:
     jornada_obj_id = jornada["_id"]
     # Los partidos que se cargaron ya empezados nunca admitieron picks.
     total_matches = sum(1 for m in matches if not m.get("closed_on_load"))
-    all_users = await db.users.find().to_list(100000)
+    all_users = await db.users.find().to_list(None)
 
     quiniela_penalized = once_penalized = 0
     if not jornada.get("sin_castigos"):
-        quiniela_penalized = await _apply_quiniela_penalty(jornada_obj_id, total_matches, all_users)
-        once_penalized = await _apply_once_penalty(jornada_obj_id, all_users)
+        quiniela_penalized = await _apply_quiniela_penalty(jornada_obj_id, total_matches, all_users, jornada)
+        once_penalized = await _apply_once_penalty(jornada_obj_id, all_users, jornada)
     quiniela_bonus = once_bonus = 0
     if not uses_late_start_rule(jornada_season(jornada)):
         quiniela_bonus = await _apply_new_user_bonus(

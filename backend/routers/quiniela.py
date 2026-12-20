@@ -286,12 +286,15 @@ async def get_general_rankings():
 
 @router.get("/jornada/{jornada_id}/rankings")
 async def get_jornada_rankings(jornada_id: str):
-    jornada_obj_id = ObjectId(jornada_id)
+    try:
+        jornada_obj_id = ObjectId(jornada_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="ID de jornada inválido")
 
     points = await db.points_log.find({
         "jornada_id": jornada_obj_id,
         "source": "QUINIELA"
-    }).to_list(1000)
+    }).to_list(None)
 
     user_points: dict = {}
     for point in points:

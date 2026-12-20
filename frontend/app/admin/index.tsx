@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, RefreshControl, Image,
+  ActivityIndicator, RefreshControl, Image, Alert, Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -58,13 +58,24 @@ export default function AdminDashboard() {
   const [activeTab, setActiveTab] = useState<Tab>('resumen');
   const [actionLoading, setActionLoading] = useState<{ [key: string]: boolean }>({});
 
-  const closeJornada = async () => {
-    try {
-      const response = await api.post('/api/admin/close-all-jornadas');
-      showToast('success', response.data.message || 'Jornadas cerradas');
-      fetchStats();
-    } catch (error: any) {
-      showToast('error', error.message);
+  const closeJornada = () => {
+    // Confirmación: desactiva todas las jornadas activas (el cierre automático ya las procesa solo).
+    const run = async () => {
+      try {
+        const response = await api.post('/api/admin/close-all-jornadas?confirm=true');
+        showToast('success', response.data.message || 'Jornadas cerradas');
+        fetchStats();
+      } catch (error: any) {
+        showToast('error', error.message);
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm('¿Desactivar TODAS las jornadas activas?')) run();
+    } else {
+      Alert.alert('Cerrar jornadas', '¿Desactivar TODAS las jornadas activas?', [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Sí, cerrar', style: 'destructive', onPress: run },
+      ]);
     }
   };
 

@@ -139,6 +139,30 @@ async def get_liguilla_bracket(current_user: dict = Depends(get_optional_user)):
     return bracket
 
 
+def _validate_bracket_picks(prediction: dict, teams: dict) -> tuple:
+    """Máximo 4 equipos en cuartos y 2 en semis, sin repetir y de la liguilla; el
+    campeón debe ser uno de los finalistas elegidos. Sin esto, mandar los 18
+    equipos aseguraba los puntos máximos."""
+    def clean(key, limit):
+        raw = prediction.get(key) or []
+        if not isinstance(raw, list):
+            raise HTTPException(status_code=400, detail=f"{key} inválido")
+        ids = [str(x) for x in raw]
+        if len(set(ids)) != len(ids) or len(ids) > limit:
+            raise HTTPException(status_code=400, detail=f"{key}: máximo {limit} equipos distintos")
+        if any(i not in teams for i in ids):
+            raise HTTPException(status_code=400, detail=f"{key}: equipo no válido")
+        return ids
+
+    cuartos, semis = clean("cuartos_picks", 4), clean("semis_picks", 2)
+    champion = prediction.get("champion")
+    if champion is not None:
+        champion = str(champion)
+        if semis and champion not in semis:
+            raise HTTPException(status_code=400, detail="El campeón debe ser uno de tus finalistas")
+    return cuartos, semis, champion
+
+
 @router.post("/liguilla/bracket/submit")
 async def submit_bracket_prediction(
     prediction: dict,
@@ -148,14 +172,15 @@ async def submit_bracket_prediction(
     teams = await _bracket_teams(await get_active_competition())
     if has_started(await _season_liguilla(season, teams), _kickoff_now()):
         raise HTTPException(status_code=409, detail=f"La liguilla {season} ya empezó: no se admiten predicciones")
+    cuartos, semis, champion = _validate_bracket_picks(prediction, teams)
     await db.bracket_predictions.update_one(
         _prediction_filter(current_user["_id"], season),
         {"$set": {
             "user_id":       current_user["_id"],
             "temporada":     season,
-            "cuartos_picks": prediction.get("cuartos_picks", []),
-            "semis_picks":   prediction.get("semis_picks", []),
-            "champion":      prediction.get("champion"),
+            "cuartos_picks": cuartos,
+            "semis_picks":   semis,
+            "champion":      champion,
             "updated_at":    datetime.utcnow(),
         }},
         upsert=True,
@@ -198,12 +223,36 @@ async def update_bracket_results(
     if data.champion:
         update_doc["champion"] = data.champion
 
+    temporada = data.temporada or config.CURRENT_SEASON
+    if data.champion:
+        # Debe ser el short_name de un finalista (ej. "CAZ"): un texto distinto
+        # nunca calificaría el campeón o premiaría a quien no acertó.
+        from liguilla_bracket import build_rounds
+        teams = await _bracket_teams(await get_active_competition())
+        rounds = build_rounds(await _season_liguilla(temporada, teams), teams, None)
+        final = rounds.get("final")
+        if final:
+            finalists = {t["short_name"] for t in final["teams"]}
+            if data.champion not in finalists:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Campeón inválido: debe ser uno de {sorted(finalists)}")
     await db.liguilla_results.update_one(
-        {"temporada": config.CURRENT_SEASON},
+        {"temporada": temporada},
         {"$set": update_doc},
         upsert=True
     )
-    return {"message": "Bracket actualizado", "data": update_doc}
+    return {"message": "Bracket actualizado", "temporada": temporada, "data": update_doc}
+
+
+@router.post("/admin/bracket/grade")
+async def grade_bracket_endpoint(temporada: str, current_user: dict = Depends(get_admin_user)):
+    """Califica (una sola vez por usuario y etapa) los brackets de una temporada.
+    Sirve para cerrar a mano una temporada que terminó antes de existir la
+    calificación automática (p. ej. Apertura 2026): primero captura el campeón
+    con /admin/bracket/update indicando `temporada`."""
+    from bracket_points import grade_bracket
+    return await grade_bracket(temporada)
 
 
 # ── Admin liguilla jornadas ───────────────────────────────────────────────────

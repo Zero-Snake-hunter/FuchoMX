@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 import config
 from database import db, get_active_competition
 from dependencies import get_current_user
-from jornada_processor import _process_jornada_core
+from jornada_processor import _process_jornada_core, processing_busy
 from match_state import SETTLED_STATUSES
 from seasons import is_superseded, last_finished_week, list_active_jornadas, next_week_query, season_query
 
@@ -36,15 +36,18 @@ async def compute_standings(competition: str) -> list[dict]:
     """
     teams = await db.teams.find({"competition": competition}).to_list(30)
 
-    jornadas = await db.jornadas.find({
-        "competition": competition, "type": {"$ne": "liguilla"},
-    }).to_list(25)
+    import config as _config
+    from seasons import season_query as _season_query
+    jornadas = await db.jornadas.find({"$and": [
+        {"competition": competition, "type": {"$ne": "liguilla"}},
+        _season_query(_config.CURRENT_SEASON) if competition == "liga_mx" else {},
+    ]}).to_list(None)
     jornada_ids = [j["_id"] for j in jornadas]
 
     matches = await db.matches.find({
         "jornada_id": {"$in": jornada_ids}, "status": "finished",
         "home_score": {"$ne": None}, "away_score": {"$ne": None},
-    }).to_list(500)
+    }).to_list(None)
 
     table = {
         t["_id"]: {
@@ -166,11 +169,15 @@ async def get_current_jornada():
         # El último partido suele acabar después de end_date (noche en México =
         # día siguiente en UTC): no se cierra con partidos pendientes.
         logger.info(f"Jornada {jornada.get('week_number')} vencida con partidos pendientes; se mantiene.")
-    elif jornada and jornada.get("end_date") and jornada["end_date"] < now:
+    elif (jornada and jornada.get("end_date") and jornada["end_date"] < now
+          and not await processing_busy(str(jornada["_id"]))):
         logger.info(f"Jornada {jornada['week_number']} expirada. Transitando...")
+        proc_ok = True
         if not jornada.get("processed", False):
             try:
                 proc_result = await _process_jornada_core(str(jornada["_id"]))
+                if proc_result.get("skipped"):
+                    proc_ok = False  # otra instancia la procesa: no se cierra sin puntos
                 logger.info(
                     f"✅ Auto-proceso completado: "
                     f"scores={proc_result.get('scores_updated')}, "
@@ -179,30 +186,32 @@ async def get_current_jornada():
                     f"logros={proc_result.get('achievements_awarded')}"
                 )
             except Exception as exc:
+                proc_ok = False  # si falló, no se cierra: se reintenta en la siguiente petición
                 logger.error(f"❌ Auto-proceso falló: {exc}")
 
-        await db.jornadas.update_one(
-            {"_id": jornada["_id"]},
-            {"$set": {"status": "finished", "is_active": False}}
-        )
-        next_jornada = await db.jornadas.find_one(
-            next_week_query(jornada, competition), sort=[("start_date", -1)]
-        )
-        if next_jornada:
+        if proc_ok:
             await db.jornadas.update_one(
-                {"_id": next_jornada["_id"]},
-                {"$set": {"status": "upcoming", "is_active": True}}
+                {"_id": jornada["_id"]},
+                {"$set": {"status": "finished", "is_active": False}}
             )
-            await db.matches.update_many(
-                {"jornada_id": next_jornada["_id"]}, {"$set": {"locked": False}}
+            next_jornada = await db.jornadas.find_one(
+                next_week_query(jornada, competition), sort=[("start_date", -1)]
             )
-            jornada = next_jornada
-            jornada["status"] = "upcoming"
-            jornada["is_active"] = True
-            logger.info(f"Jornada {next_jornada['week_number']} activada automáticamente")
-        else:
-            jornada = None
-            logger.info("No hay siguiente jornada disponible. Temporada terminada.")
+            if next_jornada:
+                await db.jornadas.update_one(
+                    {"_id": next_jornada["_id"]},
+                    {"$set": {"status": "upcoming", "is_active": True}}
+                )
+                await db.matches.update_many(
+                    {"jornada_id": next_jornada["_id"]}, {"$set": {"locked": False}}
+                )
+                jornada = next_jornada
+                jornada["status"] = "upcoming"
+                jornada["is_active"] = True
+                logger.info(f"Jornada {next_jornada['week_number']} activada automáticamente")
+            else:
+                jornada = None
+                logger.info("No hay siguiente jornada disponible. Temporada terminada.")
 
     # Step 3: Fallback legacy status-based lookup
     if not jornada:
@@ -255,44 +264,50 @@ async def get_current_jornada():
         end_date_passed = jornada.get("end_date") and jornada["end_date"] < now
 
         is_liguilla = jornada.get("type") == "liguilla"  # se cierra solo con _process_liguilla_phase
-        if total_count > 0 and finished_count == total_count and end_date_passed and not is_liguilla:
+        if (total_count > 0 and finished_count == total_count and end_date_passed and not is_liguilla
+                and not await processing_busy(str(jornada["_id"]))):
             logger.info(
                 f"Jornada {jornada['week_number']}: todos {total_count} partidos finalizados "
                 f"y fecha fin pasada. Avanzando automáticamente..."
             )
+            proc_ok = True
             if not jornada.get("processed", False):
                 try:
                     proc_result = await _process_jornada_core(str(jornada["_id"]))
+                    if proc_result.get("skipped"):
+                        proc_ok = False  # otra instancia la procesa: no se cierra sin puntos
                     logger.info(
                         f"✅ Auto-proceso: quiniela={proc_result.get('quiniela_updated')} usuarios, "
                         f"fantasy={proc_result.get('fantasy_updated')} equipos"
                     )
                 except Exception as exc:
+                    proc_ok = False  # si falló, no se cierra: se reintenta
                     logger.error(f"❌ Auto-proceso falló: {exc}")
 
-            await db.jornadas.update_one(
-                {"_id": jornada["_id"]},
-                {"$set": {"is_active": False, "status": "finished"}}
-            )
-            next_j = await db.jornadas.find_one(
-                next_week_query(jornada, competition), sort=[("start_date", -1)]
-            )
-            if next_j:
+            if proc_ok:
                 await db.jornadas.update_one(
-                    {"_id": next_j["_id"]},
-                    {"$set": {"is_active": True, "status": "upcoming"}}
+                    {"_id": jornada["_id"]},
+                    {"$set": {"is_active": False, "status": "finished"}}
                 )
-                await db.matches.update_many(
-                    {"jornada_id": next_j["_id"]}, {"$set": {"locked": False}}
+                next_j = await db.jornadas.find_one(
+                    next_week_query(jornada, competition), sort=[("start_date", -1)]
                 )
-                jornada = next_j
-                logger.info(
-                    f"Jornada {next_j['week_number']} activada porque todos los partidos de "
-                    f"Jornada {next_j['week_number'] - 1} terminaron"
-                )
-                matches = await db.matches.find({"jornada_id": jornada["_id"]}).to_list(100)
-            else:
-                logger.info("No hay siguiente jornada — temporada completada.")
+                if next_j:
+                    await db.jornadas.update_one(
+                        {"_id": next_j["_id"]},
+                        {"$set": {"is_active": True, "status": "upcoming"}}
+                    )
+                    await db.matches.update_many(
+                        {"jornada_id": next_j["_id"]}, {"$set": {"locked": False}}
+                    )
+                    jornada = next_j
+                    logger.info(
+                        f"Jornada {next_j['week_number']} activada porque todos los partidos de "
+                        f"Jornada {next_j['week_number'] - 1} terminaron"
+                    )
+                    matches = await db.matches.find({"jornada_id": jornada["_id"]}).to_list(100)
+                else:
+                    logger.info("No hay siguiente jornada — temporada completada.")
 
     # Get team details for each match
     for match in matches:

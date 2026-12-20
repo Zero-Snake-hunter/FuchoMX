@@ -74,7 +74,10 @@ async def _process_claimed_liguilla_phase(jornada: dict):
         # Mismo proceso que una jornada regular: marcadores, castigos/bonus,
         # puntos de Quiniela y Once, logros. Si falla, la fase no se cierra y se
         # reintenta; los puntos ya aplicados no se duplican.
-        await _process_jornada_core(str(jornada_id))
+        processed = await _process_jornada_core(str(jornada_id))
+        if processed.get("skipped"):
+            logger.info(f"⏭️ Liguilla {phase}: la está procesando otra instancia; se reintenta")
+            return
     else:
         try:
             scores_result = await _svc_get_match_results(str(jornada_id), db)
@@ -90,6 +93,11 @@ async def _process_claimed_liguilla_phase(jornada: dict):
 
     if season != LEGACY_LIGUILLA_SEASON:
         logger.info(f"🏆 Liguilla {season} fase {phase} cerrada")
+        try:
+            from bracket_points import grade_bracket
+            logger.info(f"🏆 Puntos de bracket: {await grade_bracket(season)}")
+        except Exception as exc:
+            logger.error(f"❌ Error calificando el bracket de {season}: {exc}")
         return
 
     if phase == "semis":
@@ -207,6 +215,9 @@ async def _auto_close_and_advance_jornada():
         started = isinstance(start_date, datetime) and start_date <= datetime.utcnow()
         if matches and started and all(m.get("status") == "finished" for m in matches):
             result = await close_and_advance_jornada(jornada["_id"])
+            if result.get("skipped") or result.get("error"):
+                logger.info(f"⏭️ Cierre aplazado: {result}")
+                return
             next_info = result.get("next_jornada")
             if next_info:
                 logger.info(
@@ -340,6 +351,14 @@ async def _auto_update_scores():
             now = datetime.utcnow()
             active_competition = await get_active_competition()
 
+            # ── Cambio de temporada automático (archiva y reinicia puntos) ────────
+            try:
+                from season_rollover import ensure_current_season
+                await ensure_current_season(now)
+            except Exception as exc:
+                logger.error(f"❌ Error en el cambio de temporada: {exc}")
+            # ──────────────────────────────────────────────────────────────────────
+
             # ── Recordatorio de picks (se evalúa en cada ciclo) ───────────────────
             try:
                 await _check_reminder(active_competition, now)
@@ -361,6 +380,15 @@ async def _auto_update_scores():
                 await _auto_close_and_advance_jornada()
             except Exception as exc:
                 logger.error(f"❌ Error en auto cierre/apertura de jornada: {exc}")
+            # ──────────────────────────────────────────────────────────────────────
+
+            # ── Resultados de torneo: campeón conocido, penales de la final, bracket ──
+            try:
+                from season_results import apply_known_results, auto_resolve_champion
+                await apply_known_results(now)
+                await auto_resolve_champion()
+            except Exception as exc:
+                logger.error(f"❌ Error cerrando resultados de torneo: {exc}")
             # ──────────────────────────────────────────────────────────────────────
 
             # ── Liguilla: horarios de la fase activa y carga de la siguiente ──────

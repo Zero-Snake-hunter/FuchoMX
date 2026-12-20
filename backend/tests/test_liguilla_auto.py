@@ -131,6 +131,15 @@ async def test_procesos_simultaneos_no_duplican(monkeypatch):
         return {}
 
     monkeypatch.setattr(jornada_processor, "_process_jornada_unlocked", slow)
+
+    async def claim(_):
+        return True
+
+    async def release(*a, **k):
+        return None
+
+    monkeypatch.setattr(jornada_processor, "_claim_db_lock", claim)
+    monkeypatch.setattr(jornada_processor.db, "processing_locks", type("L", (), {"update_one": staticmethod(release)})(), raising=False)
     await asyncio.gather(jornada_processor._process_jornada_core("a"), jornada_processor._process_jornada_core("a"))
     assert overlaps == [False, False]
 

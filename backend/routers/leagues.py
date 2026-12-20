@@ -67,9 +67,15 @@ async def _compute_quiniela_ranking_points(user_ids: list) -> dict:
     excluye del total igual que si se hubiera aplicado a tiempo.
     """
     competition = await get_active_competition()
-    jornadas = await db.jornadas.find(
-        {"competition": competition, "type": {"$ne": "liguilla"}, "hidden": {"$ne": True}}
-    ).sort("week_number", 1).to_list(100)
+    import config as _config
+    from seasons import season_query
+    # Solo la temporada en curso: las ligas "reinician" con cada torneo.
+    jornadas = await db.jornadas.find({"$and": [
+        {"competition": competition, "type": {"$ne": "liguilla"}, "hidden": {"$ne": True}},
+        season_query(_config.CURRENT_SEASON) if competition == "liga_mx" else {},
+    ]}).sort("week_number", 1).to_list(None)
+    # El corte en J3 es solo del Apertura 2026 (se arrancó tarde); torneos nuevos cuentan desde J1.
+    start_week = LIGA_MX_SEASON_START_WEEK if _config.CURRENT_SEASON == _config.LEGACY_REGULAR_SEASON else 1
 
     week_by_jornada_id = {j["_id"]: j.get("week_number") for j in jornadas}
 
@@ -91,7 +97,7 @@ async def _compute_quiniela_ranking_points(user_ids: list) -> dict:
         "user_id": {"$in": user_ids},
         "jornada_id": {"$in": list(week_by_jornada_id.keys())},
         "source": {"$in": QUINIELA_POINT_SOURCES},
-    }).to_list(10000)
+    }).to_list(None)
 
     for p in points:
         uid = p["user_id"]
@@ -107,7 +113,7 @@ async def _compute_quiniela_ranking_points(user_ids: list) -> dict:
             continue
 
         # Filtro real: week_number de la jornada, no la fecha del log.
-        if week >= LIGA_MX_SEASON_START_WEEK:
+        if week >= start_week:
             result[uid]["total_points"] += p.get("points", 0)
             if p.get("source") == "QUINIELA":
                 result[uid]["aciertos"] += p.get("points", 0) // 3
