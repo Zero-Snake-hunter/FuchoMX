@@ -32,6 +32,7 @@ ACHIEVEMENTS_CATALOG = [
     {"id": "join_league",       "title": "Un Equipo",              "description": "Únete a tu primera liga privada",               "emoji": "🤝", "category": "social",   "secret": False},
     {"id": "invite_5",          "title": "Influencer",             "description": "Tu liga tiene 5 o más miembros",                 "emoji": "📣", "category": "social",   "secret": False},
     # SECRETOS
+    {"id": "founder_2026",      "title": "Canterano Fundador 2026", "description": "Participaste en la primera temporada de FuchoMX", "emoji": "🌱", "category": "general",  "secret": False},
     {"id": "veteran",           "title": "Veterano",               "description": "30 días en la app",                             "emoji": "🎖️", "category": "general",  "secret": True},
     {"id": "quiniela_leader",   "title": "Líder Invicto",          "description": "Primer lugar en tu liga 4 semanas seguidas",    "emoji": "🥇", "category": "quiniela", "secret": True},
 ]

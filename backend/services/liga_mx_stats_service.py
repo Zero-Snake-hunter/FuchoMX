@@ -275,12 +275,17 @@ async def sync_match_stats_365(match: dict, db) -> dict:
     # Índice de roster propio por equipo: exacto (nombre normalizado) +
     # fuzzy (tokens canonizados, para el fallback de _fuzzy_match_player).
     roster_index: dict = {}
+    id_index: dict = {}  # id de 365Scores -> jugador (lo llena roster_sync)
     roster_fuzzy_index: dict = {}
     for team_id in (match["home_team_id"], match["away_team_id"]):
         players = await db.players.find({"team_id": team_id}).to_list(50)
         roster_index[team_id] = {
             _normalize_player_name(p["name"]): (p["_id"], p.get("position", "MED"))
             for p in players
+        }
+        id_index[team_id] = {
+            p["player_365_id"]: (p["_id"], p.get("position", "MED"))
+            for p in players if p.get("player_365_id") is not None
         }
         roster_fuzzy_index[team_id] = [
             (_canon_tokens(p["name"]), p["_id"], p.get("position", "MED"), p["name"])
@@ -312,7 +317,7 @@ async def sync_match_stats_365(match: dict, db) -> dict:
             if not name:
                 continue
 
-            match_entry = roster.get(_normalize_player_name(name))
+            match_entry = id_index.get(team_id, {}).get(pid) or roster.get(_normalize_player_name(name))
             if not match_entry:
                 match_entry = _fuzzy_match_player(name, roster_fuzzy_index.get(team_id, []))
             if not match_entry:

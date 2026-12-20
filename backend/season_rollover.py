@@ -52,6 +52,12 @@ async def _expected_season(now: datetime) -> str:
 
 async def _archive_and_reset(old_season: str) -> dict:
     """Archiva (upsert, no pisa lo ya archivado) y reinicia los acumulados."""
+    if old_season == "Apertura 2026":
+        try:  # quien jugó entre el despliegue y el corte también es Canterano Fundador
+            from founder_badge import award_founders
+            await award_founders(force=True)
+        except Exception as exc:
+            logger.error(f"❌ Canterano Fundador 2026 al cambiar de temporada: {exc}")
     users = await db.users.find(
         {"$or": [{"total_points": {"$ne": 0}}, {"fantasy_total_points": {"$ne": 0}}]},
         {"display_name": 1, "total_points": 1, "fantasy_total_points": 1},
