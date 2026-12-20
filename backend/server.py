@@ -4,7 +4,7 @@ from fastapi import FastAPI, APIRouter
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
-from config import ENABLE_MIGRATIONS
+from config import CORS_PAGES_REGEX, ENABLE_MIGRATIONS
 from indexes import ensure_core_indexes
 from season_rollover import startup_check
 from founder_badge import startup_award
@@ -100,7 +100,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
     allow_origins=["https://fucho.com.mx", "https://www.fucho.com.mx"],
-    allow_origin_regex=r"https://.*\.pages\.dev",
+    allow_origin_regex=CORS_PAGES_REGEX,
     allow_methods=["*"],
     allow_headers=["*"],
 )

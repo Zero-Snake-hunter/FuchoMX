@@ -205,3 +205,8 @@ credentials.json
 
 # Contexto local de Claude Code (no versionar)
 CLAUDE.local.md
+
+# Claves y credenciales: nunca al repositorio
+*.pem
+*.key
+service-account*.json
