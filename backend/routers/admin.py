@@ -101,6 +101,8 @@ async def close_jornada(jornada_id: str, reminder_hours: int = 2, current_user: 
     current_week = jornada["week_number"]
     # Lógica compartida con el auto-scheduler — ambos cierran/abren igual.
     result = await close_and_advance_jornada(jornada_oid, reminder_hours=reminder_hours)
+    if result.get("skipped"):
+        raise HTTPException(status_code=409, detail="La jornada la está procesando otra instancia; intenta de nuevo en unos minutos")
 
     next_info = result.get("next_jornada")
     if next_info:
