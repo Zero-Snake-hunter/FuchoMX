@@ -21,7 +21,7 @@ from services.liga_mx_stats_service import sync_match_stats_365, _normalize_play
 from real_liga_mx_data import CLAUSURA_2026_DATES
 from apertura_2026_data import APERTURA_2026_TEAMS
 from services.api_football_service import get_players_by_team as _af_get_players
-from seasons import jornada_season, select_active_jornada
+from seasons import jornada_season, season_query, select_active_jornada
 from services.push_service import notify_jornada_open
 
 logger = logging.getLogger(__name__)
@@ -263,7 +263,9 @@ async def sync_fixtures(current_user: dict = Depends(get_admin_user)):
 @router.get("/admin/jornadas")
 async def list_all_jornadas(current_user: dict = Depends(get_admin_user)):
     competition = await get_active_competition()
-    jornadas = await db.jornadas.find({"competition": competition}).sort("week_number", 1).to_list(25)
+    # Temporada en curso (las anteriores quedan cerradas); sin tope de 25, que cortaba jornadas.
+    jornadas = await db.jornadas.find({"$and": [
+        {"competition": competition}, season_query(config.CURRENT_SEASON)]}).sort("week_number", 1).to_list(100)
     result = [
         {
             "id": str(j["_id"]),
@@ -391,7 +393,9 @@ async def update_match_kickoff(match_id: str, body: UpdateKickoffRequest,
 
 
 @router.post("/admin/jornada/{jornada_id}/calculate-points")
-async def calculate_jornada_points(jornada_id: str, current_user: dict = Depends(get_admin_user)):
+async def calculate_jornada_points(jornada_id: str, force: bool = False,
+                                   current_user: dict = Depends(get_admin_user)):
+    await _guard_closed_season(jornada_id, force)
     try:
         jornada_obj_id = ObjectId(jornada_id)
     except Exception:
@@ -457,18 +461,18 @@ async def recuperar_puntos_quiniela(dry_run: bool = True, current_user: dict = D
 
 
 async def _guard_closed_season(jornada_id: str, force: bool):
-    """Las jornadas regulares del Apertura 2026 no se recalculan con las reglas
-    nuevas salvo que se pida expresamente."""
+    """Una temporada cerrada no se recalcula: los puntos ya se archivaron y el $inc
+    caería en los totales de la temporada en curso. Solo con force=true."""
     try:
         jornada = await db.jornadas.find_one({"_id": ObjectId(jornada_id)})
     except Exception:
         raise HTTPException(status_code=400, detail="ID de jornada inválido")
-    if (not force and jornada and jornada.get("type") != "liguilla"
-            and jornada.get("competition", "liga_mx") == "liga_mx"
-            and jornada_season(jornada) == config.LEGACY_REGULAR_SEASON):
+    if (not force and jornada and jornada.get("competition", "liga_mx") == "liga_mx"
+            and jornada_season(jornada) != config.CURRENT_SEASON):
         raise HTTPException(
             status_code=409,
-            detail="Jornada del Apertura 2026 ya cerrada: recalcularla cambiaría puntos hacia atrás (usa force=true)",
+            detail=f"Jornada de {jornada_season(jornada)}, temporada ya cerrada: recalcularla movería puntos "
+                   f"de la temporada en curso ({config.CURRENT_SEASON}). Usa force=true solo si es necesario",
         )
 
 
