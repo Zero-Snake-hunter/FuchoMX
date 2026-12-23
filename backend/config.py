@@ -38,6 +38,8 @@ ADMIN_DISPLAY_NAME = "Staff FuchoMX"
 # por accidente en producción normal. Ver ese archivo para el detalle.
 ENABLE_MIGRATIONS = os.environ.get('ENABLE_MIGRATIONS', 'false').lower() == 'true'
 
+ENABLE_API_DOCS = os.environ.get('ENABLE_API_DOCS', 'false').lower() == 'true'
+
 # Email (Resend)
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'https://fucho.com.mx')

@@ -11,11 +11,12 @@ from achievements import award_achievement
 import config
 from config import ADMIN_EMAIL, ADMIN_DISPLAY_NAME
 from database import db, get_active_competition
-from dependencies import get_current_user
+from dependencies import get_current_user, get_optional_user
 from match_state import has_started
 from fantasy_scoring import (
     dt_points_for, group_stats_by_player, playable_player_stats, score_player_matches,
 )
+from names import is_reserved
 from models import FantasyLineupSubmit, FantasyTeamCreate
 from once_ranking import season_jornada_ids, season_totals, visible_adjustments
 
@@ -53,7 +54,8 @@ def _ranked(rows: list) -> list:
 
 
 @router.get("/fantasy/rankings/jornada/{jornada_id}")
-async def get_fantasy_jornada_rankings(jornada_id: str):
+async def get_fantasy_jornada_rankings(jornada_id: str, current_user: Optional[dict] = Depends(get_optional_user)):
+    own_id = current_user["_id"] if current_user else None
     try:
         jornada_obj_id = ObjectId(jornada_id)
     except Exception:
@@ -75,7 +77,8 @@ async def get_fantasy_jornada_rankings(jornada_id: str):
             "total_points": log.get("total_points", 0) + adjustment,
             "adjustment_points": adjustment,
             "dt_points": log.get("dt_points", 0),
-            "players_breakdown": log.get("players_breakdown", [])
+            # La alineación de cada quien es privada: solo se devuelve la propia.
+            "players_breakdown": log.get("players_breakdown", []) if user_id == own_id else []
         })
 
     return {"rankings": _ranked(rankings), "jornada_id": jornada_id}
@@ -107,6 +110,9 @@ async def create_or_update_fantasy_team(
     team_data: FantasyTeamCreate,
     current_user: dict = Depends(get_current_user)
 ):
+    if current_user.get("role") != "admin" and is_reserved(team_data.name):
+        raise HTTPException(status_code=400, detail="Ese nombre está reservado, elige otro")
+
     existing_team = await db.fantasy_teams.find_one({"user_id": current_user["_id"]})
     if existing_team:
         await db.fantasy_teams.update_one(
@@ -125,7 +131,7 @@ async def create_or_update_fantasy_team(
         "created_at": datetime.utcnow()
     }
     result = await db.fantasy_teams.insert_one(team_doc)
-    logger.info(f"User {current_user['email']} created fantasy team: {team_data.name}")
+    logger.info(f"User {current_user['_id']} created fantasy team: {team_data.name}")
     return {
         "message": "Equipo fantasy creado",
         "team_id": str(result.inserted_id),

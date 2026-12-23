@@ -4,13 +4,14 @@ from fastapi import FastAPI, APIRouter
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
-from config import CORS_PAGES_REGEX, ENABLE_MIGRATIONS
+from config import CORS_PAGES_REGEX, ENABLE_API_DOCS, ENABLE_MIGRATIONS
 from indexes import ensure_core_indexes
 from season_rollover import startup_check
 from founder_badge import startup_award
 from database import db
 from scheduler import shutdown_app, start_scheduler
 from rate_limit import ensure_indexes as ensure_rate_limit_indexes
+import http_security
 import validation_errors
 
 from routers import achievements as achievements_router
@@ -29,7 +30,13 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 
-app = FastAPI(title="Quiniela Liga MX API")
+# /docs, /redoc y /openapi.json solo existen con ENABLE_API_DOCS=true (desarrollo).
+app = FastAPI(
+    title="Quiniela Liga MX API",
+    docs_url="/docs" if ENABLE_API_DOCS else None,
+    redoc_url="/redoc" if ENABLE_API_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_API_DOCS else None,
+)
 validation_errors.install(app)
 
 api_router = APIRouter(prefix="/api")
@@ -96,6 +103,8 @@ async def root():
 
 app.include_router(api_router)
 
+# Antes que CORS: así CORS queda por fuera y también cubre los rechazos por tamaño.
+http_security.install(app)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,

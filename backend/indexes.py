@@ -8,6 +8,8 @@ logger = logging.getLogger(__name__)
 
 async def ensure_core_indexes():
     specs = [
+        # Una cuenta por correo
+        ("users", [("email", 1)], {"unique": True}),
         # Un solo jugador/slot por alineación y jornada (evita duplicados por carrera)
         ("fantasy_lineups", [("fantasy_team_id", 1), ("jornada_id", 1), ("position_slot", 1)], {"unique": True}),
         # Un pick por usuario y partido
