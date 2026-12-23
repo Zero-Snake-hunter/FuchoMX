@@ -237,6 +237,18 @@ export default function ProfileScreen() {
             <Text style={styles.menuText}>Acerca de</Text>
             <Ionicons name="chevron-forward" size={24} color="#666" />
           </TouchableOpacity>
+
+          <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/privacidad')}>
+            <Text style={styles.menuEmoji}>🔒</Text>
+            <Text style={styles.menuText}>Aviso de privacidad</Text>
+            <Ionicons name="chevron-forward" size={24} color="#666" />
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.menuItem} onPress={() => router.push('/profile/delete-account')}>
+            <Text style={styles.menuEmoji}>🗑️</Text>
+            <Text style={styles.menuText}>Borrar mi cuenta</Text>
+            <Ionicons name="chevron-forward" size={24} color="#666" />
+          </TouchableOpacity>
         </View>
 
         <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>

@@ -7,8 +7,8 @@
 const FIELD_MESSAGES: Record<string, string> = {
   display_name: 'El nombre debe tener entre 3 y 20 caracteres.',
   email: 'Ingresa un correo válido.',
-  password: 'La contraseña debe tener al menos 6 caracteres.',
-  new_password: 'La contraseña debe tener al menos 6 caracteres.',
+  password: 'La contraseña debe tener entre 6 y 72 caracteres.',
+  new_password: 'La contraseña debe tener entre 6 y 72 caracteres.',
 };
 
 const GENERIC_VALIDATION_MESSAGE = 'Revisa los datos e inténtalo de nuevo.';

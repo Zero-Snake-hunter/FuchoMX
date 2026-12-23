@@ -204,6 +204,12 @@ export default function RegisterScreen() {
             )}
           </TouchableOpacity>
 
+          <TouchableOpacity onPress={() => router.push('/privacidad')} style={styles.privacyLink}>
+            <Text style={styles.privacyText}>
+              Al crear tu cuenta aceptas nuestro <Text style={styles.loginLink}>Aviso de privacidad</Text>
+            </Text>
+          </TouchableOpacity>
+
           <View style={styles.loginContainer}>
             <Text style={styles.loginText}>¿Ya tienes cuenta? </Text>
             <TouchableOpacity onPress={() => router.replace('/(auth)/login')}>
@@ -330,6 +336,15 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
     letterSpacing: 1,
+  },
+  privacyLink: {
+    marginBottom: 20,
+  },
+  privacyText: {
+    color: '#999',
+    fontSize: 13,
+    lineHeight: 18,
+    textAlign: 'center',
   },
   loginContainer: {
     flexDirection: 'row',

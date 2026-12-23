@@ -27,7 +27,7 @@ api.interceptors.request.use(
       
       if (token) {
         config.headers.Authorization = `Bearer ${token}`;
-        console.log(`🔐 [API Interceptor] Token adjuntado: ${token.substring(0, 20)}...`);
+        console.log('🔐 [API Interceptor] Token adjuntado');
       } else {
         console.log('⚠️ [API Interceptor] Sin token en AsyncStorage');
       }
