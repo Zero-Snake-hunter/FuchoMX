@@ -7,12 +7,15 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from auth_utils import decode_token, token_revoked
 from database import db
 
-security = HTTPBearer()
+security = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ):
+    # Sin token: 403, como siempre. FastAPI ahora respondería 401 y la app lo toma como sesión vencida.
+    if not credentials:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authenticated")
     token = credentials.credentials
     payload = decode_token(token)
     user_id = payload.get("sub")
@@ -33,7 +36,7 @@ async def get_current_user(
 
 
 async def get_optional_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> Optional[dict]:
     if not credentials:
         return None

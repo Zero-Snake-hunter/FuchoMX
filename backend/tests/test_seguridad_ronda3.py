@@ -180,3 +180,17 @@ async def test_admin_no_se_borra_desde_la_app(auth_client, mock_db):
     r = await auth_client.post("/api/auth/delete-account", json={"password": PASSWORD},
                                headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 403 and await mock_db.users.count_documents({}) == 1
+
+
+def test_cuenta_vieja_con_clave_de_mas_de_72_bytes_sigue_entrando():
+    from auth_utils import hash_password, verify_password
+    assert verify_password("a" * 90, hash_password("a" * 72))
+    assert not verify_password("b" * 90, hash_password("a" * 72))
+
+
+@pytest.mark.asyncio
+async def test_sin_token_responde_403_y_token_malo_401():
+    import server
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as c:
+        assert (await c.get("/api/auth/me")).status_code == 403
+        assert (await c.get("/api/auth/me", headers={"Authorization": "Bearer x"})).status_code == 401
