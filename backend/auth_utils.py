@@ -13,7 +13,8 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
+    # bcrypt 5 rechaza más de 72 bytes; antes los ignoraba. Se recorta para que las cuentas viejas sigan entrando.
+    return bcrypt.checkpw(password.encode('utf-8')[:72], hashed.encode('utf-8'))
 
 
 def create_access_token(data: dict) -> str:
