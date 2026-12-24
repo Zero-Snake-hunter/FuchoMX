@@ -207,7 +207,7 @@ async def test_castigo_nuevo_se_ve_en_el_ranking_y_el_viejo_no(fdb):
     await scoring_penalties._apply_once_penalty(jid, [{"_id": idle}])
     general = (await fantasy.get_fantasy_general_rankings())["rankings"]
     assert [(r["user_name"], r["total_points"]) for r in general] == [("Beto", -5)]
-    jornada = (await fantasy.get_fantasy_jornada_rankings(str(jid)))["rankings"]
+    jornada = (await fantasy.get_fantasy_jornada_rankings(str(jid), current_user=None))["rankings"]
     assert jornada[0]["total_points"] == -5
 
 
@@ -230,7 +230,7 @@ async def test_jugador_nuevo_entra_tres_abajo_desde_el_clausura_2027(fdb, monkey
     assert (u["total_points"], u["fantasy_total_points"]) == (0, -1)
     general = (await fantasy.get_fantasy_general_rankings())["rankings"]
     assert [r["total_points"] for r in general if r["user_name"] == "Nuevo"] == [-1]
-    jornada = (await fantasy.get_fantasy_jornada_rankings(str(jid)))["rankings"]
+    jornada = (await fantasy.get_fantasy_jornada_rankings(str(jid), current_user=None))["rankings"]
     assert "Nuevo" not in [r["user_name"] for r in jornada]
 
 

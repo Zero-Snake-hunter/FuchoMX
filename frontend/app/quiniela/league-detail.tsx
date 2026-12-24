@@ -323,14 +323,16 @@ export default function LeagueDetailScreen() {
 
   const renderJornadaRankingItem = (ranking: JornadaRanking) => {
     const isCurrentUser = ranking.user_id === user?.id;
+    // La alineación de cada quien es privada: solo se despliega la propia.
+    const canExpand = isFantasy && isCurrentUser;
     const isExpanded = expandedPlayer === ranking.user_id;
     
     return (
       <View key={ranking.user_id}>
         <TouchableOpacity 
           style={[styles.rankingItem, isCurrentUser && styles.rankingItemHighlight]}
-          onPress={() => isFantasy && togglePlayerBreakdown(ranking.user_id)}
-          activeOpacity={isFantasy ? 0.7 : 1}
+          onPress={() => canExpand && togglePlayerBreakdown(ranking.user_id)}
+          activeOpacity={canExpand ? 0.7 : 1}
         >
           <View style={styles.rankBadge}>
             <Text style={styles.rankText}>{getRankIcon(ranking.rank)}</Text>
@@ -350,7 +352,7 @@ export default function LeagueDetailScreen() {
             </Text>
             <Text style={styles.pointsLabel}>pts</Text>
           </View>
-          {isFantasy && (
+          {canExpand && (
             <Ionicons 
               name={isExpanded ? 'chevron-up' : 'chevron-down'} 
               size={20} 
@@ -360,7 +362,7 @@ export default function LeagueDetailScreen() {
         </TouchableOpacity>
 
         {/* Player breakdown for Fantasy */}
-        {isFantasy && isExpanded && ranking.players_breakdown && (
+        {canExpand && isExpanded && ranking.players_breakdown && (
           <View style={styles.breakdownContainer}>
             {ranking.players_breakdown.map((player: any, idx: number) => (
               <View key={idx} style={styles.breakdownItem}>

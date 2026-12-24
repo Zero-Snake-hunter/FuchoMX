@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from mongomock_motor import AsyncMongoMockClient
 
 # Módulos que hacen `from database import db` y deben usar la DB falsa.
-DB_MODULES = ["dependencies", "routers.auth", "rate_limit"]
+DB_MODULES = ["dependencies", "routers.auth", "rate_limit", "account_deletion"]
 
 
 @pytest.fixture

@@ -1,20 +1,25 @@
 import html
 import logging
 import hashlib
+import re
 import secrets
 from datetime import datetime, timedelta
 
 import resend
+from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from account_deletion import delete_account
 from achievements import award_achievement
 from auth_utils import create_access_token, hash_password, verify_password
 from config import RESEND_API_KEY, FRONTEND_URL
 from database import db
 from dependencies import get_current_user
 import rate_limit
+from names import has_hidden_controls, is_reserved
 from scoring_penalties import apply_late_start
 from models import (
+    DeleteAccountRequest,
     RecoverPasswordRequest,
     RegisterPushTokenRequest,
     ResetPasswordRequest,
@@ -30,11 +35,26 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth")
 
 
+# Se compara contra este hash cuando el correo no existe: sin él, la respuesta
+# inmediata delataba qué correos tienen cuenta.
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+
+
+async def find_user_by_email(email: str) -> dict | None:
+    """Sin distinguir mayúsculas; si hubiera cuentas viejas repetidas gana la escrita igual."""
+    exact = await db.users.find_one({"email": email})
+    if exact:
+        return exact
+    return await db.users.find_one({"email": {"$regex": "^" + re.escape(email) + r"\Z", "$options": "i"}})
+
+
 @router.post("/register", response_model=TokenResponse)
 async def register(user_data: UserRegister, request: Request):
     await rate_limit.hit_and_check(
         f"register-ip:{rate_limit.client_ip(request)}", rate_limit.REGISTER_IP_MAX, rate_limit.REGISTER_IP_WINDOW_MINUTES)
-    existing_user = await db.users.find_one({"email": user_data.email})
+    if is_reserved(user_data.display_name) or has_hidden_controls(user_data.display_name):
+        raise HTTPException(status_code=400, detail="Ese nombre no está disponible, elige otro")
+    existing_user = await find_user_by_email(user_data.email)
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -42,7 +62,7 @@ async def register(user_data: UserRegister, request: Request):
         )
 
     user_dict = {
-        "email": user_data.email,
+        "email": user_data.email.lower(),
         "password_hash": hash_password(user_data.password),
         "display_name": user_data.display_name,
         "avatar_base64": None,
@@ -50,7 +70,10 @@ async def register(user_data: UserRegister, request: Request):
         "created_at": datetime.utcnow()
     }
 
-    result = await db.users.insert_one(user_dict)
+    try:
+        result = await db.users.insert_one(user_dict)
+    except DuplicateKeyError:  # dos registros a la vez con el mismo correo
+        raise HTTPException(status_code=400, detail="El correo ya está registrado")
     user_dict["_id"] = result.inserted_id
 
     try:
@@ -61,7 +84,7 @@ async def register(user_data: UserRegister, request: Request):
 
     await award_achievement(result.inserted_id, "first_login")
     access_token = create_access_token({"sub": str(result.inserted_id)})
-    logger.info(f"New user registered: {user_data.email}")
+    logger.info(f"New user registered: {result.inserted_id}")
 
     return TokenResponse(
         access_token=access_token,
@@ -73,17 +96,20 @@ async def register(user_data: UserRegister, request: Request):
 async def login(credentials: UserLogin, request: Request):
     await rate_limit.hit_and_check(
         f"login-ip:{rate_limit.client_ip(request)}", rate_limit.LOGIN_IP_MAX, rate_limit.LOGIN_WINDOW_MINUTES)
-    rl_key = f"login:{credentials.email.lower()}"
-    await rate_limit.hit_and_check(rl_key, rate_limit.LOGIN_MAX_FAILURES, rate_limit.LOGIN_WINDOW_MINUTES)
+    email_key = f"login:{credentials.email.lower()}"
+    await rate_limit.hit_and_check(
+        f"{email_key}|{rate_limit.client_ip(request)}", rate_limit.LOGIN_MAX_FAILURES, rate_limit.LOGIN_WINDOW_MINUTES)
+    await rate_limit.hit_and_check(email_key, rate_limit.LOGIN_EMAIL_MAX, rate_limit.LOGIN_WINDOW_MINUTES)
 
-    user = await db.users.find_one({"email": credentials.email})
-    if not user or not verify_password(credentials.password, user["password_hash"]):
+    user = await find_user_by_email(credentials.email)
+    password_ok = verify_password(credentials.password, user["password_hash"] if user else _DUMMY_HASH)
+    if not user or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Credenciales inválidas"
         )
 
-    await rate_limit.clear(rl_key)
+    await rate_limit.clear_login(credentials.email)
 
     access_token = create_access_token({"sub": str(user["_id"])})
 
@@ -93,7 +119,7 @@ async def login(credentials: UserLogin, request: Request):
         if days >= 30:
             await award_achievement(user["_id"], "veteran")
 
-    logger.info(f"User logged in: {credentials.email}")
+    logger.info(f"User logged in: {user['_id']}")
 
     return TokenResponse(
         access_token=access_token,
@@ -141,7 +167,7 @@ async def recover_password(request: RecoverPasswordRequest, http_request: Reques
     rl_key = f"recover:{request.email.lower()}"
     await rate_limit.hit_and_check(rl_key, rate_limit.RECOVER_MAX_REQUESTS, rate_limit.RECOVER_WINDOW_MINUTES)
 
-    user = await db.users.find_one({"email": request.email})
+    user = await find_user_by_email(request.email)
     if not user:
         return _response
 
@@ -159,13 +185,13 @@ async def recover_password(request: RecoverPasswordRequest, http_request: Reques
         resend.api_key = RESEND_API_KEY
         resend.Emails.send({
             "from": "noreply@distrito.digital",
-            "to": request.email,
+            "to": user["email"],
             "subject": "Recupera tu contraseña de FuchoMX",
             "html": _recovery_email_html(user["display_name"], reset_link),
         })
-        logger.info(f"Password recovery email sent to: {request.email}")
+        logger.info(f"Password recovery email sent to: {user['_id']}")
     except Exception as exc:
-        logger.error(f"Error sending recovery email to {request.email}: {exc}")
+        logger.error(f"Error sending recovery email to {user['_id']}: {exc}")
 
     return _response
 
@@ -186,9 +212,28 @@ async def reset_password(request: ResetPasswordRequest):
         },
     )
     # Quien recupera su cuenta no debe seguir bloqueado por fallos anteriores.
-    await rate_limit.clear(f"login:{user['email'].lower()}")
-    logger.info(f"Password reset successful for: {user['email']}")
+    await rate_limit.clear_login(user["email"])
+    logger.info(f"Password reset successful for: {user['_id']}")
     return {"message": "Contraseña actualizada correctamente"}
+
+
+@router.post("/delete-account")
+async def delete_my_account(
+    request: DeleteAccountRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Borrado definitivo pedido por el propio usuario; exige su contraseña."""
+    if current_user.get("role") == "admin":
+        raise HTTPException(status_code=403, detail="La cuenta de administración no se puede borrar desde la app")
+    key = f"delete:{current_user['_id']}"
+    await rate_limit.hit_and_check(key, rate_limit.LOGIN_MAX_FAILURES, rate_limit.LOGIN_WINDOW_MINUTES)
+    if not verify_password(request.password, current_user["password_hash"]):
+        # 400 y no 401: la sesión sigue siendo válida.
+        raise HTTPException(status_code=400, detail="La contraseña no es correcta")
+    await delete_account(current_user)
+    await rate_limit.clear(key)
+    logger.info(f"Cuenta borrada a petición del usuario: {current_user['_id']}")
+    return {"message": "Tu cuenta y tus datos se borraron"}
 
 
 @router.post("/push-token")
@@ -203,8 +248,8 @@ async def register_push_token(
             detail="Token de push inválido. Debe empezar con 'ExponentPushToken['",
         )
     await db.users.update_one(
-        {"_id": current_user["_id"]},
-        {"$addToSet": {"push_tokens": token}},
+        {"_id": current_user["_id"], "push_tokens": {"$ne": token}},
+        {"$push": {"push_tokens": {"$each": [token], "$slice": -10}}},
     )
-    logger.info(f"Push token registrado para {current_user['email']}")
+    logger.info(f"Push token registrado para {current_user['_id']}")
     return {"message": "Token registrado"}

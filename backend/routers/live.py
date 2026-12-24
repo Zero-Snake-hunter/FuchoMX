@@ -1,15 +1,10 @@
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
-from config import API_FOOTBALL_KEY
 from database import db
-from mx_time import games_of_mx_today, mx_date
-from services.api_football_service import (
-    get_fixtures_by_date as _af_get_by_date,
-    get_live_fixtures as _af_get_live,
-)
+from mx_time import games_of_mx_today
 from services.scores_service import _fetch_365scores, _normalize_name, _STATUS_MAP, _sanitize_score
 
 logger = logging.getLogger(__name__)
@@ -106,22 +101,3 @@ async def get_live_scores():
     _live_scores_cache["data"] = result
     _live_scores_cache["fetched_at"] = now
     return result
-
-
-@router.get("/fixtures/live")
-async def get_live_fixtures_api_football():
-    try:
-        fixtures = await _af_get_live(API_FOOTBALL_KEY)
-        return {"fixtures": fixtures, "source": "api-football"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get("/fixtures/today")
-async def get_today_fixtures():
-    try:
-        today = mx_date(datetime.utcnow())
-        fixtures = await _af_get_by_date(today, API_FOOTBALL_KEY)
-        return {"fixtures": fixtures, "source": "api-football", "date": today.isoformat()}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))

@@ -55,8 +55,8 @@ async def submit_quiniela(
     rejected = []
 
     for s in quiniela.selections:
-        match_id_str = s.get("match_id")
-        selection_val = s.get("selection")
+        match_id_str = s.match_id
+        selection_val = s.selection
         match = matches_by_id.get(match_id_str)
 
         if not match:
@@ -96,7 +96,7 @@ async def submit_quiniela(
         saved.append({"match_id": match_id_str, "match": label, "selection": selection_val})
 
     logger.info(
-        f"User {current_user['email']} submitted quiniela for jornada {quiniela.jornada_id}: "
+        f"User {current_user['_id']} submitted quiniela for jornada {quiniela.jornada_id}: "
         f"{len(saved)} guardado(s), {len(rejected)} rechazado(s)"
     )
 

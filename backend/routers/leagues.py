@@ -1,5 +1,5 @@
 import logging
-import random
+import secrets
 import string
 from datetime import datetime
 
@@ -137,9 +137,9 @@ async def create_unified_league(
             detail="Modo debe ser 'quiniela' o 'fantasy'"
         )
 
-    code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    code = ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
     while await db.private_leagues.find_one({"code": code}):
-        code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+        code = ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
 
     league_doc = {
         "owner_id": current_user["_id"],
@@ -157,7 +157,7 @@ async def create_unified_league(
         "user_id": current_user["_id"],
         "joined_at": datetime.utcnow()
     })
-    logger.info(f"User {current_user['email']} created {league_data.mode} league: {league_data.name} ({code})")
+    logger.info(f"User {current_user['_id']} created {league_data.mode} league: {league_data.name} ({code})")
 
     return {
         "message": "Liga creada exitosamente",
@@ -240,7 +240,7 @@ async def join_unified_league(
     if member_count >= 5:
         await award_achievement(league["owner_id"], "invite_5")
 
-    logger.info(f"User {current_user['email']} joined league: {league['name']}")
+    logger.info(f"User {current_user['_id']} joined league: {league['name']}")
 
     return {
         "message": "Te has unido a la liga exitosamente",
@@ -341,7 +341,9 @@ async def get_league_jornada_rankings(
                     "team_name": fantasy_team["name"],
                     "jornada_points": (points_log["total_points"] if points_log else 0)
                     + adjustments.get(user_id, 0),
-                    "players_breakdown": points_log.get("players_breakdown", []) if points_log else []
+                    # La alineación de cada quien es privada: solo se devuelve la propia.
+                    "players_breakdown": points_log.get("players_breakdown", [])
+                    if points_log and user_id == current_user["_id"] else []
                 })
     else:
         for user_id in member_user_ids:

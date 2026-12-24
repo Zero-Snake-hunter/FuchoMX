@@ -45,7 +45,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const storedToken = await AsyncStorage.getItem('auth_token');
       const storedUser = await AsyncStorage.getItem('user_data');
 
-      console.log('🔄 [AuthContext] Bootstrap: Token encontrado:', storedToken ? storedToken.substring(0, 30) + '...' : 'NULL');
       console.log('🔄 [AuthContext] Bootstrap: User data encontrada:', storedUser ? 'SÍ' : 'NULL');
 
       if (storedToken && storedUser) {
@@ -65,7 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const login = async (email: string, password: string) => {
-    console.log('🔐 [AuthContext] Login: Iniciando para', email);
+    console.log('🔐 [AuthContext] Login: Iniciando');
     try {
       const response = await api.post('/api/auth/login', {
         email,
@@ -74,15 +73,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const { access_token, user: userData } = response.data;
 
-      console.log('🔐 [AuthContext] Login: Token recibido:', access_token ? access_token.substring(0, 30) + '...' : 'NULL');
-
       // Guardar token en AsyncStorage
       await AsyncStorage.setItem('auth_token', access_token);
       console.log('✅ [AuthContext] Login: Token guardado en AsyncStorage');
-
-      // Verificar que se guardó correctamente
-      const verifyToken = await AsyncStorage.getItem('auth_token');
-      console.log('🔍 [AuthContext] Login: Verificación - Token en storage:', verifyToken ? verifyToken.substring(0, 30) + '...' : 'NULL');
 
       await AsyncStorage.setItem('user_data', JSON.stringify(userData));
       console.log('✅ [AuthContext] Login: User data guardada en AsyncStorage');
@@ -97,7 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const register = async (email: string, password: string, displayName: string) => {
-    console.log('📝 [AuthContext] Register: Iniciando para', email);
+    console.log('📝 [AuthContext] Register: Iniciando');
     try {
       const response = await api.post('/api/auth/register', {
         email,
@@ -107,13 +100,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const { access_token, user: userData } = response.data;
 
-      console.log('📝 [AuthContext] Register: Token recibido:', access_token ? access_token.substring(0, 30) + '...' : 'NULL');
-
       await AsyncStorage.setItem('auth_token', access_token);
       console.log('✅ [AuthContext] Register: Token guardado en AsyncStorage');
-
-      const verifyToken = await AsyncStorage.getItem('auth_token');
-      console.log('🔍 [AuthContext] Register: Verificación - Token en storage:', verifyToken ? verifyToken.substring(0, 30) + '...' : 'NULL');
 
       await AsyncStorage.setItem('user_data', JSON.stringify(userData));
       console.log('✅ [AuthContext] Register: User data guardada');

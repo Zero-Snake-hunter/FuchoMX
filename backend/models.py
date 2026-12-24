@@ -1,14 +1,26 @@
 from datetime import date, datetime
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, StringConstraints, model_validator
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
+def _fits_bcrypt(password: str) -> str:
+    # bcrypt ignora lo que pase de 72 bytes: dos claves distintas valdrían igual.
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("La contraseña es demasiado larga (máximo 72 caracteres)")
+    return password
+
+
+NewPassword = Annotated[str, Field(min_length=6), AfterValidator(_fits_bcrypt)]
+ShortName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+IdStr = Annotated[str, StringConstraints(max_length=64)]
+
+
 class UserRegister(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=6)
+    password: NewPassword
     display_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20)]
 
     @model_validator(mode="before")
@@ -22,7 +34,11 @@ class UserRegister(BaseModel):
 
 class UserLogin(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(max_length=1024)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(max_length=1024)
 
 
 class UserResponse(BaseModel):
@@ -46,8 +62,8 @@ class RecoverPasswordRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
-    token: str
-    new_password: str = Field(min_length=6)
+    token: str = Field(max_length=256)
+    new_password: NewPassword
 
 
 def serialize_user(user: dict) -> UserResponse:
@@ -64,9 +80,14 @@ def serialize_user(user: dict) -> UserResponse:
 
 # ── Quiniela ──────────────────────────────────────────────────────────────────
 
+class PickIn(BaseModel):
+    match_id: IdStr
+    selection: Annotated[str, StringConstraints(max_length=16)]
+
+
 class QuinielaSubmit(BaseModel):
-    jornada_id: str
-    selections: List[dict]  # [{match_id: str, selection: str}]
+    jornada_id: IdStr
+    selections: List[PickIn] = Field(max_length=100)
 
 
 # ── Leagues ───────────────────────────────────────────────────────────────────
@@ -75,12 +96,12 @@ MAX_MEMBERS_FREE = 25
 
 
 class CreateLeagueRequest(BaseModel):
-    name: str
+    name: ShortName
     mode: str = "quiniela"  # "quiniela" o "fantasy"
 
 
 class JoinLeagueRequest(BaseModel):
-    code: str
+    code: Annotated[str, StringConstraints(strip_whitespace=True, max_length=20)]
 
 
 # ── Admin ─────────────────────────────────────────────────────────────────────
@@ -125,13 +146,13 @@ class UpdateRostersRequest(BaseModel):
 # ── Fantasy ───────────────────────────────────────────────────────────────────
 
 class FantasyTeamCreate(BaseModel):
-    name: str
+    name: ShortName
 
 
 class FantasyLineupSubmit(BaseModel):
-    jornada_id: str
-    players: List[dict]  # [{player_id, position_slot}]
-    dt_team_id: Optional[str] = None  # Director Técnico
+    jornada_id: IdStr
+    players: List[dict] = Field(max_length=30)  # [{player_id, position_slot}]
+    dt_team_id: Optional[IdStr] = None  # Director Técnico
 
 
 # ── Liguilla ──────────────────────────────────────────────────────────────────
@@ -165,4 +186,4 @@ class LiguillaLoadPhaseRequest(BaseModel):
 # ── Push Notifications ────────────────────────────────────────────────────────
 
 class RegisterPushTokenRequest(BaseModel):
-    token: str
+    token: str = Field(max_length=200)
