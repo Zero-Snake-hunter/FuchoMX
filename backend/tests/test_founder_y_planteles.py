@@ -1,5 +1,5 @@
 """Logro Canterano Fundador 2026 y sincronización de planteles con 365Scores."""
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from bson import ObjectId
@@ -90,14 +90,15 @@ async def test_plan_vincula_crea_revisa_y_marca_los_que_ya_no_estan(fdb):
 
 
 @pytest.mark.asyncio
-async def test_sync_no_aplica_con_jornada_activa_ni_con_plantel_incompleto(fdb, monkeypatch):
+async def test_sync_no_aplica_con_partido_en_juego_ni_con_plantel_incompleto(fdb, monkeypatch):
     await fdb.teams.insert_one({"short_name": "ATE", "name": "Atlante", "competition": "liga_mx"})
 
     async def fake_fetch(_cid):
         return _squad(20)
     monkeypatch.setattr(roster_sync, "fetch_squad", fake_fetch)
-    await fdb.jornadas.insert_one({"is_active": True})
-    assert "jornada activa" in (await roster_sync.sync_rosters(apply=True, only="ATE"))["error"]
+    jid = (await fdb.jornadas.insert_one({"is_active": True})).inserted_id
+    await fdb.matches.insert_one({"jornada_id": jid, "status": "live", "start_at": datetime.utcnow()})
+    assert "en juego" in (await roster_sync.sync_rosters(apply=True, only="ATE"))["error"]
     await fdb.jornadas.delete_many({})
 
     async def short_fetch(_cid):
@@ -129,7 +130,7 @@ async def test_sync_aplica_sin_borrar_y_oculta_placeholders(fdb, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_auto_sync_corre_una_vez_y_espera_si_hay_jornada_activa(fdb, monkeypatch):
+async def test_auto_sync_corre_a_diario_con_jornada_activa_y_espera_si_hay_partido(fdb, monkeypatch):
     await fdb.teams.insert_one({"short_name": "ATE", "name": "Atlante", "competition": "liga_mx"})
     calls = []
 
@@ -138,13 +139,14 @@ async def test_auto_sync_corre_una_vez_y_espera_si_hay_jornada_activa(fdb, monke
         return _squad(20)
     monkeypatch.setattr(roster_sync, "fetch_squad", fake_fetch)
     monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", {2087: "ATE"})
-    now = datetime(2026, 12, 21, 12, 0)
-    await fdb.jornadas.insert_one({"is_active": True})
-    assert await roster_sync.auto_sync_once(now) is None and calls == []      # espera
-    await fdb.jornadas.delete_many({})
-    assert await roster_sync.auto_sync_once(now) is not None and calls == [2087]
-    assert (await fdb.config.find_one({"_id": roster_sync.AUTO_KEY}))["done"] is True
-    assert await roster_sync.auto_sync_once(now) is None and calls == [2087]   # una sola vez
+    now = datetime(2027, 1, 9, 1, 30)
+    jid = (await fdb.jornadas.insert_one({"is_active": True})).inserted_id
+    await fdb.matches.insert_one({"jornada_id": jid, "status": "scheduled", "start_at": now - timedelta(minutes=30)})
+    assert await roster_sync.auto_sync_daily(now) is None and calls == []                      # en juego: espera
+    await fdb.matches.update_one({}, {"$set": {"status": "finished"}})
+    assert await roster_sync.auto_sync_daily(now) is not None and calls == [2087]             # jornada activa: corre
+    assert await roster_sync.auto_sync_daily(now + timedelta(hours=23)) is None
+    assert await roster_sync.auto_sync_daily(now + timedelta(hours=24)) is not None and len(calls) == 2
 
 
 @pytest.mark.asyncio
@@ -156,6 +158,76 @@ async def test_auto_sync_reintenta_si_un_equipo_falla(fdb, monkeypatch):
     monkeypatch.setattr(roster_sync, "fetch_squad", bad_fetch)
     monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", {2087: "ATE"})
     now = datetime(2026, 12, 21, 12, 0)
-    await roster_sync.auto_sync_once(now)
-    assert (await fdb.config.find_one({"_id": roster_sync.AUTO_KEY}))["done"] is False
-    assert await roster_sync.auto_sync_once(datetime(2026, 12, 21, 12, 30)) is None   # aún no pasa 1 h
+    await roster_sync.auto_sync_daily(now)
+    assert "last_ok" not in await fdb.config.find_one({"_id": roster_sync.AUTO_KEY})
+    assert await roster_sync.auto_sync_daily(now + timedelta(minutes=30)) is None   # aún no pasa 1 h
+    assert await roster_sync.auto_sync_daily(now + timedelta(hours=1)) is not None
+
+
+# ── Cambios de equipo ─────────────────────────────────────────────────────────
+
+DENZELL = {"player_365_id": 77, "name": "Denzell García", "position": "DEF", "number": 4,
+           "birthdate": None, "height": None}
+
+
+async def _two_teams(fdb, monkeypatch, atl_extra, jua_extra):
+    ids = {}
+    for short in ("ATL", "JUA"):
+        ids[short] = (await fdb.teams.insert_one({"short_name": short, "name": short, "competition": "liga_mx"})).inserted_id
+    pid = (await fdb.players.insert_one({"name": "Denzell García", "player_365_id": 77, "team_id": ids["JUA"],
+                                         "position": "MED", "number": 22, "in_squad": True,
+                                         "competition": "liga_mx"})).inserted_id
+    squads = {1: [{**p, "player_365_id": p["player_365_id"] + 5000, "name": "Atl " + p["name"]} for p in _squad(20)] + atl_extra,
+              2: _squad(20) + jua_extra}
+
+    async def fetch(cid):
+        return squads[cid]
+    monkeypatch.setattr(roster_sync, "fetch_squad", fetch)
+    return ids, pid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", [{1: "ATL", 2: "JUA"}, {2: "JUA", 1: "ATL"}])
+async def test_quien_cambia_de_equipo_conserva_su_ficha(fdb, monkeypatch, order):
+    ids, pid = await _two_teams(fdb, monkeypatch, [DENZELL], [])
+    monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", order)
+    await roster_sync.sync_rosters(apply=True)
+    docs = await fdb.players.find({"player_365_id": 77}).to_list(None)
+    assert [d["_id"] for d in docs] == [pid]          # misma ficha, sin duplicado
+    assert docs[0]["team_id"] == ids["ATL"] and docs[0]["in_squad"] is True
+    assert docs[0]["number"] == 4 and docs[0]["position"] == "DEF"
+
+
+@pytest.mark.asyncio
+async def test_en_dos_planteles_o_sin_confirmar_no_se_mueve_ni_se_duplica(fdb, monkeypatch):
+    ids, pid = await _two_teams(fdb, monkeypatch, [DENZELL], [DENZELL])
+    monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", {1: "ATL", 2: "JUA"})
+    out = await roster_sync.sync_rosters(apply=True)
+    docs = await fdb.players.find({"player_365_id": 77}).to_list(None)
+    assert len(docs) == 1 and docs[0]["team_id"] == ids["JUA"]
+    assert out["details"]["ATL"]["review"][0]["reason"] == "aparece en dos planteles"
+
+
+@pytest.mark.asyncio
+async def test_la_posicion_no_cambia_con_la_jornada_ya_empezada(fdb, monkeypatch):
+    ids, _ = await _two_teams(fdb, monkeypatch, [DENZELL], [])
+    monkeypatch.setattr(roster_sync, "TEAM_365_TO_SHORT", {1: "ATL", 2: "JUA"})
+    jid = (await fdb.jornadas.insert_one({"is_active": True})).inserted_id
+    await fdb.matches.insert_one({"jornada_id": jid, "status": "finished"})
+    await roster_sync.sync_rosters(apply=True)
+    doc = await fdb.players.find_one({"player_365_id": 77})
+    assert doc["team_id"] == ids["ATL"] and doc["position"] == "MED"
+
+
+@pytest.mark.asyncio
+async def test_no_vacia_un_plantel_si_la_fuente_se_ve_mal(fdb, monkeypatch):
+    team = (await fdb.teams.insert_one({"short_name": "ATE", "name": "Atlante", "competition": "liga_mx"})).inserted_id
+    await fdb.players.insert_many([{"name": f"Viejo {i}", "player_365_id": 9000 + i, "team_id": team, "position": "MED",
+                                    "in_squad": True, "competition": "liga_mx"} for i in range(20)])
+
+    async def other(_cid):
+        return _squad(20)
+    monkeypatch.setattr(roster_sync, "fetch_squad", other)
+    out = await roster_sync.sync_rosters(apply=True, only="ATE")
+    assert "sospechoso" in out["errors"][0]
+    assert await fdb.players.count_documents({"in_squad": True}) == 20 == await fdb.players.count_documents({})

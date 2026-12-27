@@ -278,7 +278,7 @@ async def sync_match_stats_365(match: dict, db) -> dict:
     id_index: dict = {}  # id de 365Scores -> jugador (lo llena roster_sync)
     roster_fuzzy_index: dict = {}
     for team_id in (match["home_team_id"], match["away_team_id"]):
-        players = await db.players.find({"team_id": team_id}).to_list(50)
+        players = await db.players.find({"team_id": team_id}).to_list(None)
         roster_index[team_id] = {
             _normalize_player_name(p["name"]): (p["_id"], p.get("position", "MED"))
             for p in players
@@ -291,6 +291,14 @@ async def sync_match_stats_365(match: dict, db) -> dict:
             (_canon_tokens(p["name"]), p["_id"], p.get("position", "MED"), p["name"])
             for p in players
         ]
+
+    # Fichas por id de 365Scores en cualquier equipo: quien cambió de equipo (antes o
+    # después del partido) sigue siendo la misma persona.
+    lineup_ids = [m.get("id") for c in (home, away) for m in c.get("lineups", {}).get("members", []) if m.get("id")]
+    anywhere = {}
+    for p in await db.players.find({"player_365_id": {"$in": lineup_ids}}).to_list(None):
+        if p["player_365_id"] not in anywhere or p.get("in_squad") is not False:
+            anywhere[p["player_365_id"]] = (p["_id"], p.get("position", "MED"))
 
     player_docs = []
     unmatched = []
@@ -317,7 +325,8 @@ async def sync_match_stats_365(match: dict, db) -> dict:
             if not name:
                 continue
 
-            match_entry = id_index.get(team_id, {}).get(pid) or roster.get(_normalize_player_name(name))
+            match_entry = (id_index.get(team_id, {}).get(pid) or roster.get(_normalize_player_name(name))
+                           or anywhere.get(pid))
             if not match_entry:
                 match_entry = _fuzzy_match_player(name, roster_fuzzy_index.get(team_id, []))
             if not match_entry:

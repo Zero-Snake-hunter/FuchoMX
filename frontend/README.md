@@ -1,50 +1,34 @@
-# Welcome to your Expo app 👋
+# Frontend de FuchoMX
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+App web (y base para Android/iOS) de FuchoMX: https://fucho.com.mx
 
-## Get started
+Está hecha con React Native y **Expo 54**. Expo es la base del proyecto: navegación entre
+pantallas (`expo-router`), iconos, compartir enlaces, notificaciones y compilación.
+No hace falta Expo Go ni una cuenta de Expo para la web.
 
-1. Install dependencies
-
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+## Uso
 
 ```bash
-npm run reset-project
+npm ci                              # instalar
+npm run web                         # desarrollo en el navegador
+npx expo export --platform web      # compilar el sitio (queda en dist/)
+npm run lint
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+La dirección del backend se toma de `EXPO_PUBLIC_BACKEND_URL`; sin ella usa producción
+(`https://fuchomx.onrender.com`).
 
-## Learn more
+## Carpetas
 
-To learn more about developing your project with Expo, look at the following resources:
+- `app/`: pantallas; cada archivo es una ruta del sitio.
+- `components/`, `hooks/`: piezas compartidas.
+- `public/`: archivos que se publican tal cual (`robots.txt`, `_headers`, `_redirects`).
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+## Publicación
 
-## Join the community
+El sitio está en Cloudflare Pages: cada PR genera una vista previa y fusionar a `main` publica.
 
-Join our community of developers creating universal apps.
+## Librerías
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+`overrides` en `package.json` fija versiones corregidas de librerías indirectas. Al subir de
+versión de Expo, revisar cuáles siguen haciendo falta y correr `npm audit`.
