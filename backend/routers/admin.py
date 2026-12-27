@@ -356,7 +356,8 @@ async def update_match_score(match_id: str, scores: UpdateScoreRequest,
 
     await db.matches.update_one(
         {"_id": ObjectId(match_id)},
-        {"$set": {"home_score": scores.home_score, "away_score": scores.away_score, "status": "finished"}}
+        {"$set": {"home_score": scores.home_score, "away_score": scores.away_score, "status": "finished",
+                  "score_manual": True}}  # el repaso automático no pisa lo capturado a mano
     )
     logger.info(f"Match {match_id} score updated: {scores.home_score}-{scores.away_score}")
     return {"message": "Resultado actualizado", "match_id": match_id,
