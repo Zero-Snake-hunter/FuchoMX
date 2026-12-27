@@ -234,6 +234,7 @@ async def sync_match_stats_365(match: dict, db) -> dict:
     goal_times: list = []  # (equipo que anota, momento)
 
     events = [e for e in game.get("events", []) if e.get("stageId") != _STAGE_SHOOTOUT]
+    had_shootout = len(events) != len(game.get("events", []))
     for ev in events:
         etype = ev.get("eventType", {}).get("id")
         pid = ev.get("playerId")
@@ -365,7 +366,8 @@ async def sync_match_stats_365(match: dict, db) -> dict:
             # Goles que recibió su equipo mientras estaba en la cancha.
             start, end = entered.get(pid, (-1, 0)), left.get(pid, (999, 0))
             conceded = sum(1 for team, when in goal_times if team != comp_id and start < when <= end)
-            if conceded_stat is not None:
+            # Con tanda de penales, la cifra del proveedor suma también los de la tanda.
+            if conceded_stat is not None and not had_shootout:
                 conceded = conceded_stat
             clean_sheet = (conceded == 0) and (minutes >= 60)
 
